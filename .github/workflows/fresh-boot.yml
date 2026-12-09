@@ -223,7 +223,9 @@ jobs:
           FROM (VALUES
             ('service_role',   'ai.tool_integrations', 'SELECT'),
             ('service_role',   'ai.tool_audit_log',    'INSERT'),
-            ('tenant_service', 'ai.tool_audit_log',    'INSERT')
+            ('tenant_service', 'ai.tool_audit_log',    'INSERT'),
+            ('service_role',   'ai.response_cache',     'INSERT'),
+            ('tenant_service', 'ai.response_cache',     'INSERT')
           ) AS needed (role, tbl, priv)
           WHERE NOT has_table_privilege(role, tbl, priv);
           SQL
@@ -372,7 +374,9 @@ jobs:
           FROM (VALUES
             ('service_role',   'ai.tool_integrations', 'SELECT'),
             ('service_role',   'ai.tool_audit_log',    'INSERT'),
-            ('tenant_service', 'ai.tool_audit_log',    'INSERT')
+            ('tenant_service', 'ai.tool_audit_log',    'INSERT'),
+            ('service_role',   'ai.response_cache',     'INSERT'),
+            ('tenant_service', 'ai.response_cache',     'INSERT')
           ) AS needed (role, tbl, priv)
           WHERE NOT has_table_privilege(role, tbl, priv);
           SQL

@@ -2249,6 +2249,28 @@ CREATE OR REPLACE TRIGGER ai_tool_audit_log_set_tenant_id
     FOR EACH ROW
     EXECUTE FUNCTION auth.set_tenant_id_from_context();
 
+-- response_cache
+-- The cache store reads and writes through the tenant-aware role switch, so
+-- the table needs the same grant and tenant policy as every other AI table.
+-- It had neither, which made the cache best-effort-dead: a tenant session
+-- could not store an entry, and a session without a tenant could not either
+-- on deployments where the schema's default grants had been revoked.
+CREATE INDEX IF NOT EXISTS idx_ai_response_cache_tenant_id ON response_cache (tenant_id);
+
+ALTER TABLE response_cache FORCE ROW LEVEL SECURITY;
+
+CREATE POLICY ai_response_cache_tenant ON response_cache TO PUBLIC
+    USING (auth.has_tenant_access(tenant_id))
+    WITH CHECK (auth.has_tenant_access(tenant_id));
+
+CREATE OR REPLACE TRIGGER ai_response_cache_set_tenant_id
+    BEFORE INSERT ON response_cache
+    FOR EACH ROW
+    EXECUTE FUNCTION auth.set_tenant_id_from_context();
+
+GRANT DELETE, INSERT, MAINTAIN, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON TABLE response_cache TO service_role;
+GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE response_cache TO tenant_service;
+
 -- retrieval_log
 CREATE INDEX IF NOT EXISTS idx_ai_retrieval_log_tenant_id ON retrieval_log (tenant_id);
 
