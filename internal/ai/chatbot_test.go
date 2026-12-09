@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -638,6 +639,66 @@ func TestParseSystemPrompt(t *testing.T) {
 	t.Run("unterminated literal yields no prompt", func(t *testing.T) {
 		assert.Equal(t, "", ParseSystemPrompt("export default `Never closed;"))
 	})
+}
+
+// TestPromptLiteralEndsEarly covers the guard for the authoring mistake that
+// silently cuts a prompt short: an unescaped backtick inside the template
+// literal. It ends the literal there, and nothing after it is prompt.
+func TestPromptLiteralEndsEarly(t *testing.T) {
+	t.Run("unescaped inline code ends the prompt early", func(t *testing.T) {
+		code := "/**\n * @fluxbase:model gpt-4\n */\n" +
+			"export default `Line one.\n" +
+			"The first message includes a `[LANG] block` or more.\n" +
+			"Last line.`;\n"
+		assert.Equal(t, 5, promptLiteralEndsEarly(code), "the line of the backtick that ended the prompt")
+	})
+
+	t.Run("escaped inline code is not flagged", func(t *testing.T) {
+		code := "export default `Line one.\nThe first message includes a \\`[LANG] block\\` or more.\nLast line.`;\n"
+		assert.Equal(t, 0, promptLiteralEndsEarly(code))
+	})
+
+	t.Run("statements after a well-formed prompt are not flagged", func(t *testing.T) {
+		code := "export default `Prompt.`;\nconst other = `not part of the prompt`;\n"
+		assert.Equal(t, 0, promptLiteralEndsEarly(code))
+	})
+
+	t.Run("a prompt without a trailing semicolon is not flagged", func(t *testing.T) {
+		code := "export default `Prompt.`\n"
+		assert.Equal(t, 0, promptLiteralEndsEarly(code))
+	})
+
+	t.Run("code without a prompt is not flagged", func(t *testing.T) {
+		assert.Equal(t, 0, promptLiteralEndsEarly("const x = `a ${b} c`;"))
+	})
+}
+
+// TestChatbot_EarlyPromptEndReportedOnce covers the reporting side: a chatbot
+// is loaded on every request, so a broken prompt is reported once per
+// chatbot version, and again only when a new version is still broken.
+func TestChatbot_EarlyPromptEndReportedOnce(t *testing.T) {
+	broken := "/**\n * @fluxbase:model gpt-4\n */\n" +
+		"export default `Line one.\nHas a `[LANG] block` inside.\nLast line.`;\n"
+	fixed := "/**\n * @fluxbase:model gpt-4\n */\n" +
+		"export default `Line one.\nHas a \\`[LANG] block\\` inside.\nLast line.`;\n"
+
+	chatbot := &Chatbot{ID: "early-prompt-" + uuid.NewString(), Name: "test", Code: broken}
+	line, first := chatbot.earlyPromptEnd()
+	assert.Equal(t, 5, line)
+	assert.True(t, first, "the first load of a broken version reports it")
+
+	_, first = chatbot.earlyPromptEnd()
+	assert.False(t, first, "later loads of the same version stay quiet")
+
+	chatbot.UpdatedAt = chatbot.UpdatedAt.Add(time.Second)
+	_, first = chatbot.earlyPromptEnd()
+	assert.True(t, first, "a new version that is still broken is a new mistake")
+
+	chatbot.Code = fixed
+	chatbot.UpdatedAt = chatbot.UpdatedAt.Add(time.Second)
+	line, first = chatbot.earlyPromptEnd()
+	assert.Equal(t, 0, line)
+	assert.False(t, first, "a fixed prompt has nothing to report")
 }
 
 func TestParseDescription(t *testing.T) {

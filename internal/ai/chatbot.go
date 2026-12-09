@@ -6,9 +6,11 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 )
 
 // IntentRule defines a mapping between user keywords and required/forbidden tables/tools
@@ -795,6 +797,50 @@ func unescapeTemplateLiteral(s string) string {
 	return b.String()
 }
 
+// warnedEarlyPrompts remembers the chatbot versions already reported, so a
+// chatbot that is loaded on every request is logged once per version.
+var warnedEarlyPrompts sync.Map
+
+// earlyPromptEnd reports a prompt that ends early (the line of the backtick
+// that ended it), and whether this is the first load of this chatbot version
+// to see it.
+func (c *Chatbot) earlyPromptEnd() (line int, first bool) {
+	line = promptLiteralEndsEarly(c.Code)
+	if line == 0 {
+		return 0, false
+	}
+	key := c.ID + ":" + strconv.FormatInt(c.UpdatedAt.UnixNano(), 10)
+	_, reported := warnedEarlyPrompts.LoadOrStore(key, struct{}{})
+	return line, !reported
+}
+
+// promptLiteralEndsEarly returns the 1-based line of the backtick that ends
+// the export default template literal before the author meant it to, or 0
+// when the literal is well-formed. An unescaped backtick inside a prompt
+// (inline code, a fenced block) ends it, and the rest of the prompt is then
+// read as code. After a well-formed literal a file continues with ";" or a
+// new statement, so a backtick that shows up before any ";" is prompt text
+// that leaked out of the literal.
+func promptLiteralEndsEarly(code string) int {
+	loc := exportDefaultPattern.FindStringIndex(code)
+	if loc == nil || loc[1] >= len(code) || code[loc[1]] != '`' {
+		return 0
+	}
+	body, ok := templateLiteralBody(code[loc[1]+1:])
+	if !ok {
+		return 0
+	}
+	closing := loc[1] + 1 + len(body) // index of the closing backtick
+	rest := code[closing+1:]
+	if end := strings.IndexByte(rest, ';'); end >= 0 {
+		rest = rest[:end]
+	}
+	if !strings.ContainsRune(rest, '`') {
+		return 0
+	}
+	return 1 + strings.Count(code[:closing], "\n")
+}
+
 // parseCSV parses a comma-separated list of values
 func parseCSV(s string) []string {
 	parts := strings.Split(s, ",")
@@ -995,6 +1041,16 @@ func (c *Chatbot) PopulateDerivedFields() {
 		// Domain prompt opt-out (no DB column)
 		if matches := supervisorDomainPromptPattern.FindStringSubmatch(c.Code); len(matches) > 1 {
 			c.SupervisorDomainPromptDisabled = matches[1] == "false"
+		}
+
+		// An unescaped backtick inside the prompt ends it early, and the rest
+		// of what the author wrote never reaches the model.
+		if line, first := c.earlyPromptEnd(); first {
+			log.Warn().
+				Str("chatbot", c.Name).
+				Int("line", line).
+				Msg("Chatbot prompt ends early: a backtick inside the export default template literal is not escaped, " +
+					"and everything after it is not part of the prompt. Escape it as \\`.")
 		}
 
 		// PageProfiles: parse from code (no DB column for this)

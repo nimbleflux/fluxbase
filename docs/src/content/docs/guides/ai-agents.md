@@ -77,6 +77,16 @@ Instructions for one specialist only, or for one page only, still belong in the 
 
 The supervisor, synthesizer and verifier do not receive the chatbot's prompt. They route, merge and check; the specialists write the answer.
 
+The prompt is a template literal, so a backtick inside it has to be escaped as `` \` ``. That includes inline code and fenced blocks:
+
+```typescript
+export default `You are a railway assistant.
+Match names loosely, as in \`name ILIKE '%a%'\`.
+Answer with a list of stations.`;
+```
+
+An unescaped backtick ends the prompt at that point. Everything written after it is not part of the prompt, and the model never sees it. Fluxbase logs a `Chatbot prompt ends early` warning, with the line number, the first time it loads such a chatbot.
+
 To stop delivering it:
 
 ```typescript
