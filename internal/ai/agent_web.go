@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/rs/zerolog/log"
 
@@ -22,6 +23,28 @@ import (
 // from the route whitelist.
 type WebAgent struct {
 	deps *AgentDeps
+}
+
+// Per-turn ceilings for the Web Agent. @fluxbase:max-iterations is shared
+// with the SQL and action agents and is often set generously for long
+// investigations, but every web search is a paid call, so the Web Agent
+// keeps its own bound. Model iterations and Tavily calls are counted
+// separately because one model response can request several tool calls.
+const (
+	webAgentMaxIterations  = 6
+	webAgentMaxTavilyCalls = 8
+)
+
+// tavilyBudget caps the Tavily calls one turn may make.
+type tavilyBudget struct{ remaining int }
+
+// spend reports whether a Tavily call may proceed, and counts it if so.
+func (b *tavilyBudget) spend() bool {
+	if b == nil || b.remaining <= 0 {
+		return false
+	}
+	b.remaining--
+	return true
 }
 
 // NewWebAgent constructs a WebAgent bound to the given deps.
@@ -122,6 +145,8 @@ func (a *WebAgent) Run(ctx context.Context, state *State) error {
 	if maxIters <= 0 {
 		maxIters = 5
 	}
+	maxIters = min(maxIters, webAgentMaxIterations)
+	budget := &tavilyBudget{remaining: webAgentMaxTavilyCalls}
 
 	model := chatbot.Model
 	if override, ok := chatbot.SupervisorAgentModels["web"]; ok && override != "" {
@@ -181,7 +206,7 @@ func (a *WebAgent) Run(ctx context.Context, state *State) error {
 					ToolArgs: json.RawMessage(tc.Function.Arguments),
 				})
 			}
-			resultStr := a.executeTool(ctx, tc, client, chatbot)
+			resultStr := a.executeTool(ctx, tc, client, chatbot, integration, budget)
 			// Short tool_result summary in the thought stream.
 			if a.deps.Sender != nil {
 				summary := resultStr
@@ -213,19 +238,39 @@ func (a *WebAgent) Run(ctx context.Context, state *State) error {
 }
 
 // executeTool dispatches one tool call to the Tavily client.
-func (a *WebAgent) executeTool(ctx context.Context, tc ToolCall, client *integrations.TavilyClient, chatbot *Chatbot) string {
+func (a *WebAgent) executeTool(ctx context.Context, tc ToolCall, client *integrations.TavilyClient, chatbot *Chatbot, integration *integrations.Integration, budget *tavilyBudget) string {
 	switch tc.Function.Name {
 	case "web_search":
-		return a.executeWebSearch(ctx, tc, client, chatbot)
+		return a.executeWebSearch(ctx, tc, client, chatbot, integration, budget)
 	case "fetch_url":
-		return a.executeFetchURL(ctx, tc, client)
+		return a.executeFetchURL(ctx, tc, client, budget)
 	default:
 		return fmt.Sprintf("Error: unknown tool %q", tc.Function.Name)
 	}
 }
 
+// webBudgetExhaustedMessage is the tool result that tells the model to stop
+// searching and answer. It is returned in place of a Tavily call once the
+// turn's budget is spent.
+const webBudgetExhaustedMessage = "This turn's web search budget is used up. Do not call web_search or fetch_url again. " +
+	"Answer from the results you already have, and say so plainly if they are not enough."
+
+// auditBudgetExhausted records that a tool call was refused because the
+// turn's Tavily budget was spent, so "why did it stop searching" is
+// answerable from ai.tool_audit_log.
+func (a *WebAgent) auditBudgetExhausted(ctx context.Context, tc ToolCall) {
+	a.deps.ToolAuditLogger.Log(ctx, &ToolAuditEntry{
+		ToolName:     tc.Function.Name,
+		ToolType:     "web",
+		Agent:        "web",
+		Arguments:    []byte(tc.Function.Arguments),
+		Success:      boolPtr(false),
+		ErrorMessage: strPtr("refused: per-turn web search budget exhausted"),
+	})
+}
+
 // executeWebSearch runs a single Tavily /search call.
-func (a *WebAgent) executeWebSearch(ctx context.Context, tc ToolCall, client *integrations.TavilyClient, chatbot *Chatbot) string {
+func (a *WebAgent) executeWebSearch(ctx context.Context, tc ToolCall, client *integrations.TavilyClient, chatbot *Chatbot, integration *integrations.Integration, budget *tavilyBudget) string {
 	var args struct {
 		Query          string   `json:"query"`
 		MaxResults     int      `json:"max_results,omitempty"`
@@ -239,11 +284,17 @@ func (a *WebAgent) executeWebSearch(ctx context.Context, tc ToolCall, client *in
 	if args.Query == "" {
 		return "Error: web_search requires a non-empty 'query'"
 	}
+	if !budget.spend() {
+		a.auditBudgetExhausted(ctx, tc)
+		return webBudgetExhaustedMessage
+	}
 	if args.MaxResults <= 0 {
 		args.MaxResults = 5
 	}
+	// The integration's configured default fills in what the model left
+	// unset; an explicit choice from the model always wins.
 	if args.SearchDepth == "" {
-		args.SearchDepth = "basic"
+		args.SearchDepth = integration.DefaultSearchDepth()
 	}
 
 	// Apply chatbot-level domain allowlist if the LLM didn't pass its own.
@@ -310,7 +361,7 @@ func (a *WebAgent) executeWebSearch(ctx context.Context, tc ToolCall, client *in
 }
 
 // executeFetchURL runs a single Tavily /extract call.
-func (a *WebAgent) executeFetchURL(ctx context.Context, tc ToolCall, client *integrations.TavilyClient) string {
+func (a *WebAgent) executeFetchURL(ctx context.Context, tc ToolCall, client *integrations.TavilyClient, budget *tavilyBudget) string {
 	var args struct {
 		URL string `json:"url"`
 	}
@@ -319,6 +370,10 @@ func (a *WebAgent) executeFetchURL(ctx context.Context, tc ToolCall, client *int
 	}
 	if args.URL == "" {
 		return "Error: fetch_url requires a non-empty 'url'"
+	}
+	if !budget.spend() {
+		a.auditBudgetExhausted(ctx, tc)
+		return webBudgetExhaustedMessage
 	}
 
 	if a.deps.Sender != nil {
@@ -367,7 +422,7 @@ func (a *WebAgent) executeFetchURL(ctx context.Context, tc ToolCall, client *int
 	content := r.RawContent
 	const maxLen = 8 * 1024
 	if len(content) > maxLen {
-		content = content[:maxLen] + "\n\n[... content truncated at 8KB ...]"
+		content = truncateUTF8(content, maxLen) + "\n\n[... content truncated at 8KB ...]"
 	}
 	a.deps.ToolAuditLogger.Log(ctx, &ToolAuditEntry{
 		ToolName:      "fetch_url",
@@ -378,6 +433,20 @@ func (a *WebAgent) executeFetchURL(ctx context.Context, tc ToolCall, client *int
 		ResultSummary: strPtr(fmt.Sprintf("url=%q → %d bytes", args.URL, len(r.RawContent))),
 	})
 	return fmt.Sprintf("URL: %s\n\n%s", r.URL, content)
+}
+
+// truncateUTF8 cuts s to at most maxBytes without splitting a character.
+// A byte-offset cut can leave half a multi-byte character behind, which
+// providers replace with U+FFFD.
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 // WebSearchTool is the function-calling tool definition for web_search.

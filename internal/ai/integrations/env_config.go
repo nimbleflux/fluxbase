@@ -52,7 +52,7 @@ func (c *EnvConfig) ToIntegration(t IntegrationType) *Integration {
 		return nil
 	}
 	now := time.Now()
-	return &Integration{
+	integration := &Integration{
 		ID:              "FROM_CONFIG",
 		Name:            "config",
 		IntegrationType: t,
@@ -67,6 +67,16 @@ func (c *EnvConfig) ToIntegration(t IntegrationType) *Integration {
 			"api_key": c.TavilyAPIKey,
 		},
 	}
+	// Same config keys the admin UI writes, so the web agent reads env/YAML
+	// and DB-stored integrations through one code path. Empty values are
+	// omitted: the client layer treats "absent" as "use the default".
+	if c.TavilyDefaultDepth != "" {
+		integration.Config["default_depth"] = c.TavilyDefaultDepth
+	}
+	if c.TavilyBaseURL != "" {
+		integration.Config["base_url"] = c.TavilyBaseURL
+	}
+	return integration
 }
 
 // compileTimeUUIDImport keeps the uuid import non-empty for the

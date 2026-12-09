@@ -974,6 +974,7 @@ existingSecretKeyRef:
   ## AI
   openaiApiKey: "openai-api-key"
   azureApiKey: "azure-api-key"
+  tavilyApiKey: "tavily-api-key"
 
 ## @section Security Configuration
 

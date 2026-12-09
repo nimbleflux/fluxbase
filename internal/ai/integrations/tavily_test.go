@@ -50,6 +50,32 @@ func TestTavilyClient_Search_BuildsCorrectRequest(t *testing.T) {
 	assert.Equal(t, true, capturedBody["include_answer"])
 }
 
+// TestTavilyClient_SendsBearerAuthHeader pins the auth contract for both
+// Tavily endpoints. Tavily's docs specify the key as a Bearer header; the
+// body field is the legacy form. Sending both keeps older mirrors working
+// while satisfying servers that only look at the header.
+func TestTavilyClient_SendsBearerAuthHeader(t *testing.T) {
+	authByPath := map[string]string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authByPath[r.URL.Path] = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"results": []}`))
+	}))
+	defer server.Close()
+
+	client := NewTavilyClient("tvly-test", server.URL, nil)
+	ctx := context.Background()
+
+	_, err := client.Search(ctx, SearchOptions{Query: "test"})
+	require.NoError(t, err)
+	_, err = client.Extract(ctx, ExtractOptions{URLs: []string{"https://example.com/a"}})
+	require.NoError(t, err)
+
+	assert.Equal(t, "Bearer tvly-test", authByPath["/search"],
+		"/search must carry the key as a Bearer header")
+	assert.Equal(t, "Bearer tvly-test", authByPath["/extract"],
+		"/extract must carry the key as a Bearer header")
+}
+
 func TestTavilyClient_Search_PassesDomainFilters(t *testing.T) {
 	var capturedBody map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

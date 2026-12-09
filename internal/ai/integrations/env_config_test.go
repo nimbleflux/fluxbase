@@ -70,6 +70,24 @@ func TestEnvConfig_ToIntegration_BuildsSyntheticRow(t *testing.T) {
 		assert.Equal(t, ProviderTavily, i.Provider, "fetch_url uses the same Tavily provider credentials")
 	})
 
+	t.Run("default depth and base URL ride along on the synthetic row", func(t *testing.T) {
+		i := c.ToIntegration(IntegrationTypeWebSearch)
+		require.NotNil(t, i)
+		assert.Equal(t, "advanced", i.Config["default_depth"],
+			"FLUXBASE_AI_TAVILY_DEFAULT_DEPTH must reach the web agent through the synthetic row")
+		assert.Equal(t, "https://custom.tavily.example", i.Config["base_url"],
+			"FLUXBASE_AI_TAVILY_BASE_URL must reach the Tavily client through the synthetic row")
+	})
+
+	t.Run("unset depth and base URL are omitted rather than sent as empty strings", func(t *testing.T) {
+		i := (&EnvConfig{TavilyAPIKey: "tvly-test"}).ToIntegration(IntegrationTypeWebSearch)
+		require.NotNil(t, i)
+		_, hasDepth := i.Config["default_depth"]
+		assert.False(t, hasDepth, "no depth configured must mean 'use the client default'")
+		_, hasBaseURL := i.Config["base_url"]
+		assert.False(t, hasBaseURL, "no base URL configured must mean 'use the Tavily default'")
+	})
+
 	t.Run("unknown integration type returns nil", func(t *testing.T) {
 		// ponytail: there's no "unknown" IntegrationType today (the type
 		// is a closed enum), but if a future type is added without an

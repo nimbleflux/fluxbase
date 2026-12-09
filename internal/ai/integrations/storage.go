@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -113,6 +114,18 @@ type Integration struct {
 // fields (e.g., oauth_refresh_token).
 func (i *Integration) SecretFields() []string {
 	return []string{"api_key"}
+}
+
+// DefaultSearchDepth returns the Tavily search depth to use when a caller
+// doesn't specify one: the integration's configured default, or "basic" when
+// none is set. Reads the same config key for env/YAML and DB-stored rows.
+func (i *Integration) DefaultSearchDepth() string {
+	if i != nil {
+		if d := strings.TrimSpace(i.Config["default_depth"]); d != "" {
+			return d
+		}
+	}
+	return "basic"
 }
 
 // Storage is the data-access layer for tool_integrations. Mirrors the

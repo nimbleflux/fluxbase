@@ -216,6 +216,10 @@ func (c *TavilyClient) postJSON(ctx context.Context, path string, body any) ([]b
 		return nil, fmt.Errorf("tavily: build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	// Tavily documents the key as a Bearer header. The body field below is
+	// the legacy form, kept so self-hosted mirrors that only read the body
+	// keep working.
+	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
