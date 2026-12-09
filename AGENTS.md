@@ -216,7 +216,7 @@ Server initialization uses a module-based dependency injection system:
 - `internal/ai/agent_specialists.go` - SQL, KB, Action, Chat agents. Each has a focused prompt + tool whitelist + bounded internal loop.
 - `internal/ai/agent_web.go` - Web Agent specialist. Calls Tavily via the integrations storage; opt-in per chatbot via `@fluxbase:web-search`. Bounded per turn (6 model iterations, 8 Tavily calls) independently of `@fluxbase:max-iterations`; applies the integration's `default_depth` when the model omits one.
 - `internal/ai/agent_synthesizer_verifier.go` - Synthesizer (merges multi-agent output) + Verifier (Unicode-script language check + optional LLM grounding check on investigative turns).
-- `internal/ai/agent_prompts.go` - Per-agent static system prompts (focused ~100 lines each).
+- `internal/ai/agent_prompts.go` - Per-agent static system prompts (focused ~100 lines each), plus `SpecialistSystemMessages`: the static prompt, then the chatbot's own `export default` prompt (opt out with `@fluxbase:supervisor-domain-prompt false`), then the per-turn dynamic context.
 - `internal/ai/page_context.go` - `PageProfile` + `PageProfiles` map + `@fluxbase:page-contexts` JSON parser. Level-2 page-aware chatbot overrides.
 - `internal/ai/integrations/` - Non-LLM tool integrations (web search via Tavily, URL fetch). Storage with auto-encryption of api_key (AES-256-GCM), env/YAML config parity via synthetic `FROM_CONFIG` row, REST API + admin UI + test-connection endpoint.
 - Reasoning modes: `"supervisor"` (default for new + existing chatbots via `PopulateDerivedFields`), `"react"`, `"strict"`, `"none"`. Pin via `@fluxbase:reasoning-mode` annotation.

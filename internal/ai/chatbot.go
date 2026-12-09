@@ -118,6 +118,10 @@ type Chatbot struct {
 	// to the supervisor LLM via BuildSupervisorPrompt so it routes correctly
 	// on implicit cues. Empty = rely on the supervisor's general heuristics.
 	SupervisorWebTriggers []string `json:"supervisor_web_triggers,omitempty"`
+	// SupervisorDomainPromptDisabled turns off delivering the chatbot's own
+	// prompt to the specialist agents in supervisor mode (parsed from
+	// @fluxbase:supervisor-domain-prompt false; delivered by default).
+	SupervisorDomainPromptDisabled bool `json:"supervisor_domain_prompt_disabled,omitempty"`
 
 	Version   int       `json:"version"`
 	Source    string    `json:"source"` // "filesystem" or "api"
@@ -290,8 +294,10 @@ var (
 	// Extract description from JSDoc: first line after /**
 	descriptionPattern = regexp.MustCompile(`/\*\*\s*\n\s*\*\s*([^\n@]+)`)
 
-	// Extract system prompt from export default
-	systemPromptPattern = regexp.MustCompile("(?s)export\\s+default\\s+`([^`]+)`")
+	// Extract system prompt: the export default's template literal. Only
+	// the opening backtick is matched here; ParseSystemPrompt reads the
+	// literal itself, because its body may contain escaped backticks.
+	exportDefaultPattern = regexp.MustCompile(`export\s+default\s*`)
 
 	// @fluxbase:intent-rules [{"keywords":["restaurant"],"requiredTable":"my_places"}]
 	// Note: We just match the start and use extractBalancedJSON for the full array
@@ -358,6 +364,11 @@ var (
 
 	// @fluxbase:show-reasoning true
 	showReasoningPattern = regexp.MustCompile(`@fluxbase:show-reasoning\s+(true|false)`)
+
+	// @fluxbase:supervisor-domain-prompt false
+	// Opt-out from delivering the chatbot's own prompt to the specialist
+	// agents in supervisor mode. Delivered by default.
+	supervisorDomainPromptPattern = regexp.MustCompile(`@fluxbase:supervisor-domain-prompt\s+(true|false)`)
 
 	// @fluxbase:web-search enabled=true
 	// Enables the Web Agent specialist for this chatbot. The supervisor
@@ -717,12 +728,71 @@ func ParseDescription(code string) string {
 	return ""
 }
 
-// ParseSystemPrompt extracts the system prompt from the export default template literal
+// ParseSystemPrompt extracts the system prompt from the export default template literal.
+// The literal is read rather than matched, because a prompt is full of
+// escaped backticks (inline code, fenced blocks) that would end a regex at
+// the first one.
 func ParseSystemPrompt(code string) string {
-	if matches := systemPromptPattern.FindStringSubmatch(code); len(matches) > 1 {
-		return strings.TrimSpace(matches[1])
+	loc := exportDefaultPattern.FindStringIndex(code)
+	if loc == nil || loc[1] >= len(code) || code[loc[1]] != '`' {
+		return ""
 	}
-	return ""
+	body, ok := templateLiteralBody(code[loc[1]+1:])
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(unescapeTemplateLiteral(body))
+}
+
+// templateLiteralBody returns the source text between the opening backtick
+// (already consumed) and the closing one. A backslash escapes the character
+// after it, so \` inside the literal does not end it. ok is false when the
+// literal is never closed.
+func templateLiteralBody(s string) (body string, ok bool) {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '`':
+			return s[:i], true
+		}
+	}
+	return "", false
+}
+
+// unescapeTemplateLiteral resolves the escape sequences a template literal
+// defines that a prompt can plausibly use. Anything else is copied as
+// written, which also leaves a ${...} expression in place.
+func unescapeTemplateLiteral(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' || i+1 >= len(s) {
+			b.WriteByte(s[i])
+			continue
+		}
+		i++
+		switch s[i] {
+		case '`', '\\', '$':
+			b.WriteByte(s[i])
+		case 'n':
+			b.WriteByte('\n')
+		case 't':
+			b.WriteByte('\t')
+		case 'r':
+			b.WriteByte('\r')
+		case '\n':
+			// Line continuation: backslash and line break disappear together.
+		case '\r':
+			if i+1 < len(s) && s[i+1] == '\n' {
+				i++
+			}
+		default:
+			b.WriteByte('\\')
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
 }
 
 // parseCSV parses a comma-separated list of values
@@ -920,6 +990,11 @@ func (c *Chatbot) PopulateDerivedFields() {
 			} else {
 				c.ReasoningMode = "supervisor"
 			}
+		}
+
+		// Domain prompt opt-out (no DB column)
+		if matches := supervisorDomainPromptPattern.FindStringSubmatch(c.Code); len(matches) > 1 {
+			c.SupervisorDomainPromptDisabled = matches[1] == "false"
 		}
 
 		// PageProfiles: parse from code (no DB column for this)

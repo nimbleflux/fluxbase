@@ -601,6 +601,43 @@ func TestParseSystemPrompt(t *testing.T) {
 		prompt := ParseSystemPrompt(code)
 		assert.Contains(t, prompt, "special characters")
 	})
+
+	// A prompt is a template literal, so inline code and fenced blocks carry
+	// escaped backticks. The prompt has to survive them whole: cut at the
+	// first one, an author's rules silently never reach the model.
+	t.Run("keeps escaped backticks and everything after them", func(t *testing.T) {
+		code := "export default `Always fuzzy match: \\`name ILIKE '%a%'\\`.\nThen answer briefly.`;"
+		prompt := ParseSystemPrompt(code)
+		assert.Equal(t, "Always fuzzy match: `name ILIKE '%a%'`.\nThen answer briefly.", prompt)
+	})
+
+	t.Run("keeps a fenced code block", func(t *testing.T) {
+		code := "export default `Answer as JSON:\n\n\\`\\`\\`json\n{\"a\": 1}\n\\`\\`\\`\nDone.`;"
+		prompt := ParseSystemPrompt(code)
+		assert.Equal(t, "Answer as JSON:\n\n```json\n{\"a\": 1}\n```\nDone.", prompt)
+	})
+
+	t.Run("resolves the other escape sequences a template literal knows", func(t *testing.T) {
+		code := "export default `a\\tb\\nc\\\\d\\$e \\\ncontinued`;"
+		prompt := ParseSystemPrompt(code)
+		assert.Equal(t, "a\tb\nc\\d$e continued", prompt)
+	})
+
+	t.Run("keeps a template expression as written", func(t *testing.T) {
+		code := "export default `You help user ${userId} and ${role.name}.`;"
+		prompt := ParseSystemPrompt(code)
+		assert.Equal(t, "You help user ${userId} and ${role.name}.", prompt)
+	})
+
+	t.Run("leaves an escape sequence it does not know alone", func(t *testing.T) {
+		code := "export default `Match with \\d+ digits.`;"
+		prompt := ParseSystemPrompt(code)
+		assert.Equal(t, "Match with \\d+ digits.", prompt)
+	})
+
+	t.Run("unterminated literal yields no prompt", func(t *testing.T) {
+		assert.Equal(t, "", ParseSystemPrompt("export default `Never closed;"))
+	})
 }
 
 func TestParseDescription(t *testing.T) {
@@ -834,6 +871,17 @@ func TestChatbot_PopulateDerivedFields(t *testing.T) {
 		chatbot.PopulateDerivedFields()
 
 		assert.Equal(t, "", chatbot.Model)
+	})
+
+	t.Run("specialists get the chatbot prompt unless the author opts out", func(t *testing.T) {
+		// On by default: the zero value of the field must mean "deliver it".
+		on := &Chatbot{Code: "/**\n * @fluxbase:model gpt-4\n */\nexport default `test`;\n"}
+		on.PopulateDerivedFields()
+		assert.False(t, on.SupervisorDomainPromptDisabled)
+
+		off := &Chatbot{Code: "/**\n * @fluxbase:supervisor-domain-prompt false\n */\nexport default `test`;\n"}
+		off.PopulateDerivedFields()
+		assert.True(t, off.SupervisorDomainPromptDisabled)
 	})
 }
 
