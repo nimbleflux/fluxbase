@@ -116,81 +116,14 @@ func ExtractDDLMetadata(sql string) string {
 // NewConnection creates a new database connection pool
 // The connection pool uses the runtime user, while migrations use the admin user
 func NewConnection(cfg config.DatabaseConfig) (*Connection, error) {
-	// Use runtime connection string for the connection pool
-	poolConfig, err := pgxpool.ParseConfig(cfg.RuntimeConnectionString())
+	poolConfig, err := newPoolConfig(&cfg)
 	if err != nil {
-		return nil, fmt.Errorf("unable to parse connection string: %w", err)
+		return nil, err
 	}
 
-	// Configure pool settings
-	poolConfig.MaxConns = cfg.MaxConnections
-	poolConfig.MinConns = cfg.MinConnections
-	poolConfig.MaxConnLifetime = cfg.MaxConnLifetime
-	poolConfig.MaxConnIdleTime = cfg.MaxConnIdleTime
-	poolConfig.HealthCheckPeriod = cfg.HealthCheck
-
-	// Use QueryExecModeDescribeExec to avoid prepared statement caching issues.
-	// This prevents nil pointer dereferences in pgx when statements are invalidated
-	// (e.g., after schema changes or extension creation like pgvector).
-	// The tradeoff is slightly higher overhead per query, but more robust connections.
-	poolConfig.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
-
-	// Register custom types for PostgreSQL-specific types that pgx doesn't handle by default
-	// This allows scanning tsvector, tsquery, and other types into interface{}
-	poolConfig.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
-		// Register tsvector (OID 3614) as text
-		conn.TypeMap().RegisterType(&pgtype.Type{
-			Name:  "tsvector",
-			OID:   3614,
-			Codec: pgtype.TextCodec{},
-		})
-		// Register tsquery (OID 3615) as text
-		conn.TypeMap().RegisterType(&pgtype.Type{
-			Name:  "tsquery",
-			OID:   3615,
-			Codec: pgtype.TextCodec{},
-		})
-		// Register regclass (OID 2205) as text - used in some system views
-		conn.TypeMap().RegisterType(&pgtype.Type{
-			Name:  "regclass",
-			OID:   2205,
-			Codec: pgtype.TextCodec{},
-		})
-
-		// Register pgvector 'vector' type if the extension is installed
-		// The OID is dynamic and assigned when the extension is created
-		// Use a separate context with timeout to avoid leaving connection in bad state
-		queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-
-		var vectorOID uint32
-		err := conn.QueryRow(queryCtx, "SELECT oid FROM pg_type WHERE typname = 'vector'").Scan(&vectorOID)
-		if err == nil && vectorOID > 0 {
-			conn.TypeMap().RegisterType(&pgtype.Type{
-				Name:  "vector",
-				OID:   vectorOID,
-				Codec: pgtype.TextCodec{}, // Vectors are text-encoded as '[0.1,0.2,...]'
-			})
-			// log.Debug().Uint32("oid", vectorOID).Msg("Registered pgvector type")
-		}
-		// If pgvector is not installed, the query will fail silently and we skip registration
-
-		return nil
-	}
-
-	// Create connection pool
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
+	pool, err := openPool(poolConfig)
 	if err != nil {
-		return nil, fmt.Errorf("unable to create connection pool: %w", err)
-	}
-
-	// Test the connection
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("unable to ping database: %w", err)
+		return nil, err
 	}
 
 	slowQueryThreshold := cfg.SlowQueryThreshold
@@ -214,6 +147,110 @@ func NewConnection(cfg config.DatabaseConfig) (*Connection, error) {
 		Msg("Database connection established")
 
 	return conn, nil
+}
+
+// newPoolConfig builds the pool configuration for the runtime user: the pool
+// settings, and a hook on every new connection that registers the types pgx
+// does not know.
+func newPoolConfig(cfg *config.DatabaseConfig) (*pgxpool.Config, error) {
+	poolConfig, err := pgxpool.ParseConfig(cfg.RuntimeConnectionString())
+	if err != nil {
+		return nil, fmt.Errorf("unable to parse connection string: %w", err)
+	}
+
+	// Configure pool settings
+	poolConfig.MaxConns = cfg.MaxConnections
+	poolConfig.MinConns = cfg.MinConnections
+	poolConfig.MaxConnLifetime = cfg.MaxConnLifetime
+	poolConfig.MaxConnIdleTime = cfg.MaxConnIdleTime
+	poolConfig.HealthCheckPeriod = cfg.HealthCheck
+
+	// Use QueryExecModeDescribeExec to avoid prepared statement caching issues.
+	// This prevents nil pointer dereferences in pgx when statements are invalidated
+	// (e.g., after schema changes or extension creation like pgvector).
+	// The tradeoff is slightly higher overhead per query, but more robust connections.
+	poolConfig.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
+
+	poolConfig.AfterConnect = registerConnectionTypes
+	return poolConfig, nil
+}
+
+// registerConnectionTypes runs on every new pooled connection. It registers
+// the PostgreSQL types pgx does not handle by default, so they can be scanned
+// into interface{}: tsvector, tsquery, regclass, and pgvector's vector when
+// the extension is installed (its OID is assigned when the extension is
+// created).
+//
+// It must not report success for a connection that was lost during setup.
+// pgxpool publishes any connection whose hook returned nil, and the next
+// caller to acquire it fails with "conn closed" before reaching the database.
+func registerConnectionTypes(ctx context.Context, conn *pgx.Conn) error {
+	// tsvector (OID 3614), tsquery (OID 3615) and regclass (OID 2205) as text.
+	// regclass is used in some system views.
+	conn.TypeMap().RegisterType(&pgtype.Type{
+		Name:  "tsvector",
+		OID:   3614,
+		Codec: pgtype.TextCodec{},
+	})
+	conn.TypeMap().RegisterType(&pgtype.Type{
+		Name:  "tsquery",
+		OID:   3615,
+		Codec: pgtype.TextCodec{},
+	})
+	conn.TypeMap().RegisterType(&pgtype.Type{
+		Name:  "regclass",
+		OID:   2205,
+		Codec: pgtype.TextCodec{},
+	})
+
+	// A timeout of its own, so a slow catalog cannot hold up connecting.
+	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	// Without pgvector the query finds no row, which is fine: there is
+	// nothing to register.
+	var vectorOID uint32
+	err := conn.QueryRow(queryCtx, "SELECT oid FROM pg_type WHERE typname = 'vector'").Scan(&vectorOID)
+	switch {
+	case err != nil && queryCtx.Err() != nil:
+		// The setup was cut off. pgx closes the connection when that happens,
+		// though not before this check: report the failure rather than wait
+		// for the close, and pgxpool discards the connection.
+		return fmt.Errorf("registering connection types was interrupted: %w", err)
+	case conn.PgConn().IsClosed():
+		return fmt.Errorf("connection lost while registering types: %w", err)
+	}
+	if err == nil && vectorOID > 0 {
+		conn.TypeMap().RegisterType(&pgtype.Type{
+			Name:  "vector",
+			OID:   vectorOID,
+			Codec: pgtype.TextCodec{}, // Vectors are text-encoded as '[0.1,0.2,...]'
+		})
+	}
+	return nil
+}
+
+// openPool creates a pool from config and checks that it can reach the
+// database.
+//
+// The pool is created without a deadline on purpose. pgxpool opens the
+// minimum connections in the background, on the context it is handed here, so
+// a context that ends when this function returns would cut off a connection
+// that is still being set up. Only the reachability check runs under a
+// timeout.
+func openPool(poolConfig *pgxpool.Config) (*pgxpool.Pool, error) {
+	pool, err := pgxpool.NewWithConfig(context.Background(), poolConfig)
+	if err != nil {
+		return nil, fmt.Errorf("unable to create connection pool: %w", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("unable to ping database: %w", err)
+	}
+	return pool, nil
 }
 
 // NewConnectionWithPool creates a new Connection wrapper around an existing pgxpool.Pool.
@@ -256,70 +293,14 @@ func (c *Connection) RecreatePool() error {
 	c.poolMu.RUnlock()
 
 	// Create a new pool with the same configuration
-	poolConfig, err := pgxpool.ParseConfig(c.config.RuntimeConnectionString())
+	poolConfig, err := newPoolConfig(c.config)
 	if err != nil {
-		return fmt.Errorf("unable to parse connection string: %w", err)
+		return err
 	}
 
-	// Apply same configuration as NewConnection
-	poolConfig.MaxConns = c.config.MaxConnections
-	poolConfig.MinConns = c.config.MinConnections
-	poolConfig.MaxConnLifetime = c.config.MaxConnLifetime
-	poolConfig.MaxConnIdleTime = c.config.MaxConnIdleTime
-	poolConfig.HealthCheckPeriod = c.config.HealthCheck
-	poolConfig.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
-
-	// Copy the AfterConnect hook logic for custom type registration
-	poolConfig.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
-		// Register tsvector (OID 3614) as text
-		conn.TypeMap().RegisterType(&pgtype.Type{
-			Name:  "tsvector",
-			OID:   3614,
-			Codec: pgtype.TextCodec{},
-		})
-		// Register tsquery (OID 3615) as text
-		conn.TypeMap().RegisterType(&pgtype.Type{
-			Name:  "tsquery",
-			OID:   3615,
-			Codec: pgtype.TextCodec{},
-		})
-		// Register regclass (OID 2205) as text - used in some system views
-		conn.TypeMap().RegisterType(&pgtype.Type{
-			Name:  "regclass",
-			OID:   2205,
-			Codec: pgtype.TextCodec{},
-		})
-
-		// Register pgvector 'vector' type if the extension is installed
-		queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-
-		var vectorOID uint32
-		err := conn.QueryRow(queryCtx, "SELECT oid FROM pg_type WHERE typname = 'vector'").Scan(&vectorOID)
-		if err == nil && vectorOID > 0 {
-			conn.TypeMap().RegisterType(&pgtype.Type{
-				Name:  "vector",
-				OID:   vectorOID,
-				Codec: pgtype.TextCodec{}, // Vectors are text-encoded as '[0.1,0.2,...]'
-			})
-		}
-
-		return nil
-	}
-
-	// Create new pool
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
+	pool, err := openPool(poolConfig)
 	if err != nil {
-		return fmt.Errorf("unable to create connection pool: %w", err)
-	}
-
-	// Test the new pool
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return fmt.Errorf("unable to ping database: %w", err)
+		return err
 	}
 
 	c.poolMu.Lock()
