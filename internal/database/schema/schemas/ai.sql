@@ -2950,5 +2950,16 @@ COMMENT ON COLUMN tool_integrations.last_test_status IS
     'Result of the most recent test-connection call: ok, failed, or NULL if never tested';
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE tool_integrations TO authenticated;
+GRANT DELETE, INSERT, MAINTAIN, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON TABLE tool_integrations TO service_role;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE tool_integrations TO tenant_service;
+
+-- The schema files are the only source of truth for grants: whatever the
+-- bootstrap's default privileges hand out and no file declares is revoked
+-- again on the next boot. tool_audit_log declared none, so the tool audit
+-- logger, which writes as service_role (session without a tenant) or
+-- tenant_service (tenant session), could never record a row. service_role
+-- had nothing on tool_integrations either, so a session without a tenant
+-- could not read a saved key. RLS still decides which rows each role sees.
+GRANT DELETE, INSERT, MAINTAIN, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON TABLE tool_audit_log TO service_role;
+GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE tool_audit_log TO tenant_service;
 

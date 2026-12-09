@@ -68,8 +68,12 @@ func (l *ToolAuditLogger) Log(ctx context.Context, entry *ToolAuditEntry) {
 	id := uuid.New().String()
 	created := time.Now()
 
+	// The table is schema-qualified because the tenant-aware role switch
+	// below never changes search_path: unqualified, Postgres looks in the
+	// session default (public) and fails with "relation does not exist",
+	// which the best-effort error path here would swallow silently.
 	query := `
-		INSERT INTO tool_audit_log (
+		INSERT INTO ai.tool_audit_log (
 			id, chatbot_id, conversation_id, message_id, user_id,
 			tool_name, tool_type, arguments, agent,
 			success, error_message, result_summary, result_meta, duration_ms,

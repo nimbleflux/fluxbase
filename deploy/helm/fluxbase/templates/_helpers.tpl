@@ -384,6 +384,17 @@ Return the secret key for Azure API key
 {{- end }}
 
 {{/*
+Return the secret key for the Tavily API key (web search)
+*/}}
+{{- define "fluxbase.secretKeyRef.tavilyApiKey" -}}
+{{- if .Values.existingSecret }}
+    {{- .Values.existingSecretKeyRef.tavilyApiKey | default "tavily-api-key" -}}
+{{- else }}
+    {{- print "tavily-api-key" -}}
+{{- end }}
+{{- end }}
+
+{{/*
 Return the secret key for encryption key (for dashboard-configured credentials)
 */}}
 {{- define "fluxbase.secretKeyRef.encryptionKey" -}}

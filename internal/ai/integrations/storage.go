@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -115,6 +116,18 @@ func (i *Integration) SecretFields() []string {
 	return []string{"api_key"}
 }
 
+// DefaultSearchDepth returns the Tavily search depth to use when a caller
+// doesn't specify one: the integration's configured default, or "basic" when
+// none is set. Reads the same config key for env/YAML and DB-stored rows.
+func (i *Integration) DefaultSearchDepth() string {
+	if i != nil {
+		if d := strings.TrimSpace(i.Config["default_depth"]); d != "" {
+			return d
+		}
+	}
+	return "basic"
+}
+
 // Storage is the data-access layer for tool_integrations. Mirrors the
 // shape of ai.provider_storage.go: tenant-aware CRUD + a synthetic
 // FROM_CONFIG row when env/YAML is set.
@@ -186,11 +199,16 @@ func scanIntegration(row pgx.Row) (*Integration, error) {
 // created_by is a UUID column — must cast to text before COALESCE with ”,
 // otherwise PostgreSQL tries to cast ” to UUID and fails with
 // "invalid input syntax for type uuid".
+//
+// tenant_id is NULL for an integration that serves the whole instance, so it
+// needs the same treatment. Without the COALESCE, every read of such a row
+// fails and ListIntegrations fails as soon as one exists: the key can be
+// saved through the admin UI but never read back.
 const standardColumns = `
 	id, name, integration_type, provider, config,
 	enabled, is_default, last_tested_at,
 	COALESCE(last_test_status, ''), COALESCE(last_test_error, ''),
-	created_at, updated_at, COALESCE(created_by::text, ''), tenant_id
+	created_at, updated_at, COALESCE(created_by::text, ''), COALESCE(tenant_id::text, '')
 `
 
 // GetIntegration returns a single integration by ID. Decrypts secrets in

@@ -892,9 +892,13 @@ spec:
               value: {{ .Values.config.ai.ollama_model | quote }}
             {{- end }}
             # Tavily Web Search (for Web Agent specialist)
-            {{- if .Values.config.ai.tavily_api_key }}
+            {{- if or .Values.config.ai.tavily_api_key .Values.existingSecret }}
             - name: FLUXBASE_AI_TAVILY_API_KEY
-              value: {{ .Values.config.ai.tavily_api_key | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "fluxbase.secretName" . }}
+                  key: {{ include "fluxbase.secretKeyRef.tavilyApiKey" . }}
+                  optional: true
             {{- end }}
             {{- if .Values.config.ai.tavily_default_depth }}
             - name: FLUXBASE_AI_TAVILY_DEFAULT_DEPTH
