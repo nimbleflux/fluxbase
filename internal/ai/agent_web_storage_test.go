@@ -103,10 +103,15 @@ func TestWebAgent_ResolvesAdminUISavedTavilyKey(t *testing.T) {
 			assert.Equal(t, "advanced", searches[0]["search_depth"],
 				"the row's default search depth must apply")
 
+			// Read the row back through the same role switch that wrote it:
+			// the audit logger runs as service_role or tenant_service, and
+			// those are the roles the grants in the schema are for.
 			var auditRows int
-			require.NoError(t, aiTestDB.Pool().QueryRow(ctx,
-				`SELECT count(*) FROM ai.tool_audit_log WHERE tool_name = 'web_search' AND user_id = $1`,
-				userID).Scan(&auditRows))
+			require.NoError(t, (&database.TenantAware{DB: aiTestDB}).WithTenant(ctx, func(tx pgx.Tx) error {
+				return tx.QueryRow(ctx,
+					`SELECT count(*) FROM ai.tool_audit_log WHERE tool_name = 'web_search' AND user_id = $1`,
+					userID).Scan(&auditRows)
+			}))
 			assert.Equal(t, 1, auditRows, "the search must be recorded in ai.tool_audit_log")
 		})
 	}
