@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -358,7 +359,26 @@ func (w *Worker) sendHeartbeat(ctx context.Context) {
 	}()
 
 	count := w.getCurrentJobCount()
-	if err := w.Storage.UpdateWorkerHeartbeat(ctx, w.ID, count); err != nil {
+	w.handleHeartbeatResult(w.Storage.UpdateWorkerHeartbeat(ctx, w.ID, count))
+}
+
+// handleHeartbeatResult decides what a heartbeat outcome means for the worker.
+// A transactional error is logged and retried next tick, but ErrWorkerReaped is
+// fatal: the worker's registration row was swept while the process is still
+// alive (e.g. a DB outage longer than the stale sweep threshold). A worker in
+// that state silently claims nothing forever, so we fail the worker and let
+// the manager's supervisor register a replacement.
+func (w *Worker) handleHeartbeatResult(err error) {
+	switch {
+	case err == nil:
+		return
+	case errors.Is(err, ErrWorkerReaped):
+		log.Error().
+			Err(err).
+			Str("worker_id", w.ID.String()).
+			Msg("Worker row was reaped while still alive - failing worker so the supervisor can register a replacement")
+		w.fail("heartbeat updated 0 rows: worker registration was reaped by stale cleanup while the worker is alive")
+	default:
 		log.Error().Err(err).Str("worker_id", w.ID.String()).Msg("Failed to send heartbeat")
 	}
 }

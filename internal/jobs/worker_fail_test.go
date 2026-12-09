@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -86,5 +87,76 @@ func TestWorker_SignalShutdown_Idempotent(t *testing.T) {
 		default:
 			t.Fatal("shutdownChan should be closed after signalShutdown")
 		}
+	})
+}
+
+// =============================================================================
+// Worker heartbeat-failure classification Tests
+//
+// A worker whose registration row was reaped by the stale-worker sweep can
+// never claim jobs again (ClaimNextJob requires an existing registration row),
+// yet the process keeps running and heartbeating 0-row updates forever. These
+// tests pin the contract that a reaped heartbeat is fatal (supervisor respawns
+// a replacement) while ordinary heartbeat errors stay retried.
+// =============================================================================
+
+func TestWorker_HandleHeartbeatResult(t *testing.T) {
+	newTestWorker := func() *Worker {
+		cfg := &config.JobsConfig{MaxConcurrentPerWorker: 5}
+		return NewWorker(cfg, nil, "secret", "http://localhost", nil, nil, nil)
+	}
+
+	t.Run("successful heartbeat is non-fatal", func(t *testing.T) {
+		worker := newTestWorker()
+		worker.handleHeartbeatResult(nil)
+
+		select {
+		case err := <-worker.fatalErr:
+			t.Fatalf("nil heartbeat error must not fail the worker, got: %v", err)
+		default:
+			// expected: no fatal error
+		}
+		assert.False(t, worker.failed.Load())
+	})
+
+	t.Run("reaped heartbeat is fatal", func(t *testing.T) {
+		worker := newTestWorker()
+		worker.handleHeartbeatResult(ErrWorkerReaped)
+
+		select {
+		case err := <-worker.fatalErr:
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "reaped by stale cleanup")
+			assert.Contains(t, err.Error(), worker.ID.String())
+		default:
+			t.Fatal("expected ErrWorkerReaped to fail the worker")
+		}
+		assert.True(t, worker.failed.Load(), "failed flag should be set")
+	})
+
+	t.Run("wrapped reaped heartbeat is fatal", func(t *testing.T) {
+		worker := newTestWorker()
+		worker.handleHeartbeatResult(fmt.Errorf("heartbeat: %w", ErrWorkerReaped))
+
+		select {
+		case err := <-worker.fatalErr:
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "reaped by stale cleanup")
+		default:
+			t.Fatal("expected wrapped ErrWorkerReaped to fail the worker")
+		}
+	})
+
+	t.Run("ordinary heartbeat error is retried, not fatal", func(t *testing.T) {
+		worker := newTestWorker()
+		worker.handleHeartbeatResult(assert.AnError)
+
+		select {
+		case err := <-worker.fatalErr:
+			t.Fatalf("ordinary heartbeat error must not fail the worker, got: %v", err)
+		default:
+			// expected: no fatal error
+		}
+		assert.False(t, worker.failed.Load())
 	})
 }
