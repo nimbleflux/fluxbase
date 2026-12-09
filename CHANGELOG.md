@@ -7,6 +7,47 @@ This file is generated from the conventional-commit history by
 [git-cliff](https://github.com/orhun/git-cliff) at release time — do not
 hand-edit release sections. See RELEASING.md for the release process.
 
+## v2026.12.1 (2026-12-09)
+
+
+### Bug fixes
+
+
+- **jobs:** Self-heal workers whose registration was reaped by stale cleanup (#472) @bartcode
+
+- **database:** Stop the connection pool from handing out a closed connection (#477) @bartcode
+
+- **ai:** Make web search work as configured: Tavily settings, cost caps, admin-UI keys and the tool audit log (#471) @bartcode
+
+- **ai:** Supervisor routing follows the page profile and names only real tools (#473) @bartcode
+
+- **ai:** Give the response cache the grant and tenant policy it runs through (#474) @bartcode
+
+- **ai:** Deliver the chatbot's own prompt to supervisor specialists, on by default (#475) @bartcode
+
+- **test:** Un-red the E2E UI job: waiting Functions-tab click, no impersonation left in the shared page (#478) @bartcode
+
+
+### Dependencies
+
+
+- **deps:** Override dompurify to ^3.5.1 (CVE-2026-144292) @bartcode
+
+- **deps:** Update all dependencies (#470) @renovate[bot]
+
+
+### Miscellaneous
+
+
+- Update version to 2026.11.2 in deployment files @bartcode
+
+
+### Tests
+
+
+- **ai:** Make the routing eval honest about page profiles and add a live mode (#476) @bartcode
+
+
 ## v2026.11.2 (2026-11-27)
 
 
