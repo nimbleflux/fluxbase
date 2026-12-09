@@ -330,6 +330,8 @@ from a semantic cache instead of paying LLM cost and latency every time:
   globally) and are invalidated for every linked chatbot when a knowledge
   base document finishes processing, so grounded answers never go stale. The
   cache also requires an embedding provider to be configured.
+- An entry belongs to the tenant of the session that stored it. A session in
+  another tenant is never served it, however close the question.
 
 ### Intent Rules
 

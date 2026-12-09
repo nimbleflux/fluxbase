@@ -6,9 +6,80 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/nimbleflux/fluxbase/internal/database"
 )
+
+// TestResponseCacheStore_TenantSession covers a chat session inside a tenant.
+// Every cache operation then runs as tenant_service, which is subject to RLS,
+// so the table needs a grant and a tenant policy for that role, and a trigger
+// that stamps the row's tenant. Without them the cache is silently dead for
+// tenant sessions: Store fails (best-effort, so only logged) and lookups
+// never hit.
+func TestResponseCacheStore_TenantSession(t *testing.T) {
+	requireDB(t)
+	tenantID := uuid.NewString()
+	ctx := database.ContextWithTenant(aiTestCtx(t), tenantID)
+
+	chatbotStore := NewStorage(aiTestDB)
+	cache := NewResponseCacheStore(aiTestDB)
+
+	cb := &Chatbot{Name: "cache-tenant-itest-" + uuid.NewString()[:8], Namespace: "test", Enabled: true, Source: "api"}
+	require.NoError(t, chatbotStore.CreateChatbot(ctx, cb))
+	t.Cleanup(func() { _ = chatbotStore.DeleteChatbot(context.Background(), cb.ID) })
+
+	entry := &CachedResponse{
+		ChatbotID:    cb.ID,
+		Model:        "gpt-test",
+		Question:     "What is the return policy?",
+		QuestionHash: HashQuestion("What is the return policy?"),
+		Response:     "You can return items within 30 days.",
+	}
+	require.NoError(t, cache.Store(ctx, entry, unitVector3(1, 0, 0), time.Hour),
+		"a tenant session must be able to store an entry")
+
+	got, err := cache.LookupExact(ctx, cb.ID, "gpt-test", entry.QuestionHash)
+	require.NoError(t, err)
+	require.NotNil(t, got, "a tenant session must get back what it stored")
+	assert.Equal(t, entry.Response, got.Response)
+
+	cache.RecordHit(ctx, got.ID)
+	got, err = cache.LookupExact(ctx, cb.ID, "gpt-test", entry.QuestionHash)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, 1, got.HitCount)
+
+	t.Run("semantic lookup", func(t *testing.T) {
+		near, err := cache.LookupSemantic(ctx, cb.ID, "gpt-test", unitVector3(0.999, 0.04, 0))
+		require.NoError(t, err)
+		require.NotNil(t, near, "a near-identical embedding must hit for the tenant that stored it")
+	})
+
+	t.Run("another tenant sees none of it", func(t *testing.T) {
+		otherCtx := database.ContextWithTenant(ctx, uuid.NewString())
+
+		foreign, err := cache.LookupExact(otherCtx, cb.ID, "gpt-test", entry.QuestionHash)
+		require.NoError(t, err)
+		assert.Nil(t, foreign, "another tenant must not be served this entry")
+
+		var count int
+		require.NoError(t, (&database.TenantAware{DB: aiTestDB}).WithTenant(otherCtx, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT count(*) FROM ai.response_cache WHERE chatbot_id = $1`, cb.ID).Scan(&count)
+		}))
+		assert.Equal(t, 0, count, "another tenant must not see the row at all")
+	})
+
+	t.Run("invalidation", func(t *testing.T) {
+		require.NoError(t, cache.InvalidateForChatbot(ctx, cb.ID))
+
+		got, err := cache.LookupExact(ctx, cb.ID, "gpt-test", entry.QuestionHash)
+		require.NoError(t, err)
+		assert.Nil(t, got)
+	})
+}
 
 func TestResponseCacheStore_Integration(t *testing.T) {
 	requireDB(t)
