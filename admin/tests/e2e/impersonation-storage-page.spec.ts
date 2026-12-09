@@ -91,6 +91,17 @@ test.describe("Storage Page During Tenant Service Impersonation", () => {
       expect(consoleErrors).toEqual([]);
     } finally {
       await rawStopImpersonation(adminToken).catch(() => {});
+      // adminPage is shared with every later file in this worker. The session
+      // is gone now, but the page would keep showing "Invoking as" and sending
+      // a token that is bound to one tenant.
+      await adminPage
+        .evaluate(() => {
+          sessionStorage.removeItem("fluxbase_impersonation_token");
+          sessionStorage.removeItem("fluxbase_impersonation_type");
+          sessionStorage.removeItem("fluxbase_impersonated_user");
+          sessionStorage.removeItem("fluxbase_impersonation_session");
+        })
+        .catch(() => {});
     }
   });
 });
