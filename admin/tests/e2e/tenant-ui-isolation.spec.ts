@@ -262,14 +262,25 @@ export default function handler(req: Request): Response {
     tenantName: string,
     tenantId: string,
   ) {
-    await selectTenant(page, tenantName);
-    // Wait for an API request with the new tenant header
-    await page
+    // Listen before selecting: the refetch goes out as soon as the option is
+    // picked, so a waiter registered after the click misses it and times out.
+    const refetch = page
       .waitForRequest((req) => req.headers()["x-fb-tenant"] === tenantId, {
         timeout: 10_000,
       })
       .catch(() => {});
+    await selectTenant(page, tenantName);
+    await refetch;
     await page.waitForTimeout(500);
+  }
+
+  // The functions page opens on "Execution Logs". Clicking waits for the tab
+  // to render; isVisible() answers at once, and a false skipped the click
+  // whenever the page was still mounting, leaving the test on the wrong tab.
+  async function openFunctionsTab(page: import("@playwright/test").Page) {
+    const functionsTab = page.getByRole("tab", { name: "Functions" });
+    await functionsTab.click();
+    await expect(functionsTab).toHaveAttribute("aria-selected", "true");
   }
 
   // ────────────────────────────────────────────────────────────────
@@ -281,13 +292,9 @@ export default function handler(req: Request): Response {
     await adminPage.goto("./", { waitUntil: "networkidle" });
     await switchTenantAndWait(adminPage, tenantAName, tenantAId);
 
-    // Navigate to functions, click the Functions tab
+    // Navigate to functions, open the Functions tab
     await adminPage.goto("functions", { waitUntil: "networkidle" });
-    const functionsTab = adminPage.getByRole("tab", { name: "Functions" });
-    if (await functionsTab.isVisible()) {
-      await functionsTab.click();
-      await adminPage.waitForTimeout(500);
-    }
+    await openFunctionsTab(adminPage);
 
     // Tenant A's function should be visible, B's should not
     await expect(adminPage.getByText(fnA)).toBeVisible({ timeout: 10_000 });
@@ -296,10 +303,7 @@ export default function handler(req: Request): Response {
     // Switch to tenant B
     await switchTenantAndWait(adminPage, tenantBName, tenantBId);
     await adminPage.goto("functions", { waitUntil: "networkidle" });
-    if (await functionsTab.isVisible()) {
-      await functionsTab.click();
-      await adminPage.waitForTimeout(500);
-    }
+    await openFunctionsTab(adminPage);
 
     // Tenant B's function should be visible, A's should not
     await expect(adminPage.getByText(fnB)).toBeVisible({ timeout: 10_000 });
