@@ -51,16 +51,16 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@nimbleflux/fluxbase-sdk": "workspace:*",
-    "@types/node": "^26.6.6",
-    "@types/react": "^19.3.0",
-    "eslint": "^10.14.0",
-    "prettier": "^3.9.10",
+    "@types/node": "^26.6.10",
+    "@types/react": "^19.3.2",
+    "eslint": "^10.15.0",
+    "prettier": "^3.10.1",
     "tsup": "^9.0.0",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.72.1",
-    "vitest": "^5.1.0"
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
   },
   "engines": {
-    "node": ">=26.13.0"
+    "node": ">=26.13.1"
   }
 }
