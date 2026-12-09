@@ -144,3 +144,8 @@ admin/playwright-report/
 
 # Internal audit report - contains vulnerability analysis, never publish
 /AUDIT_REPORT.md
+
+# Release workflow scratch: generated notes and the downloaded changelog.
+# Never track a file here. update-version-files downloads into this directory,
+# and a tracked file there leaves unstaged changes that block the bump push.
+/.release-notes/
