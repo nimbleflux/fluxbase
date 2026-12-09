@@ -66,12 +66,9 @@ func (a *SQLAgent) Run(ctx context.Context, state *State) error {
 	// Initial message list — supervisor may have provided a sub-question
 	// nudge via state; we use the user's original message by default.
 	userMsg := state.UserMessage()
-	messages := []Message{
-		{Role: RoleSystem, Content: systemPrompt},
-		{Role: RoleSystem, Content: dynamicContext},
-		// Seed with recent conversation history so the agent has context
-		// (last 4 messages keeps tokens bounded).
-	}
+	// Seed with recent conversation history so the agent has context
+	// (last 4 messages keeps tokens bounded).
+	messages := SpecialistSystemMessages(chatbot, systemPrompt, dynamicContext)
 	messages = append(messages, tailMessages(state.ConversationHistory(), 4)...)
 	messages = append(messages, Message{Role: RoleUser, Content: userMsg})
 

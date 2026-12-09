@@ -6,9 +6,11 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 )
 
 // IntentRule defines a mapping between user keywords and required/forbidden tables/tools
@@ -118,6 +120,10 @@ type Chatbot struct {
 	// to the supervisor LLM via BuildSupervisorPrompt so it routes correctly
 	// on implicit cues. Empty = rely on the supervisor's general heuristics.
 	SupervisorWebTriggers []string `json:"supervisor_web_triggers,omitempty"`
+	// SupervisorDomainPromptDisabled turns off delivering the chatbot's own
+	// prompt to the specialist agents in supervisor mode (parsed from
+	// @fluxbase:supervisor-domain-prompt false; delivered by default).
+	SupervisorDomainPromptDisabled bool `json:"supervisor_domain_prompt_disabled,omitempty"`
 
 	Version   int       `json:"version"`
 	Source    string    `json:"source"` // "filesystem" or "api"
@@ -290,8 +296,10 @@ var (
 	// Extract description from JSDoc: first line after /**
 	descriptionPattern = regexp.MustCompile(`/\*\*\s*\n\s*\*\s*([^\n@]+)`)
 
-	// Extract system prompt from export default
-	systemPromptPattern = regexp.MustCompile("(?s)export\\s+default\\s+`([^`]+)`")
+	// Extract system prompt: the export default's template literal. Only
+	// the opening backtick is matched here; ParseSystemPrompt reads the
+	// literal itself, because its body may contain escaped backticks.
+	exportDefaultPattern = regexp.MustCompile(`export\s+default\s*`)
 
 	// @fluxbase:intent-rules [{"keywords":["restaurant"],"requiredTable":"my_places"}]
 	// Note: We just match the start and use extractBalancedJSON for the full array
@@ -358,6 +366,11 @@ var (
 
 	// @fluxbase:show-reasoning true
 	showReasoningPattern = regexp.MustCompile(`@fluxbase:show-reasoning\s+(true|false)`)
+
+	// @fluxbase:supervisor-domain-prompt false
+	// Opt-out from delivering the chatbot's own prompt to the specialist
+	// agents in supervisor mode. Delivered by default.
+	supervisorDomainPromptPattern = regexp.MustCompile(`@fluxbase:supervisor-domain-prompt\s+(true|false)`)
 
 	// @fluxbase:web-search enabled=true
 	// Enables the Web Agent specialist for this chatbot. The supervisor
@@ -717,12 +730,115 @@ func ParseDescription(code string) string {
 	return ""
 }
 
-// ParseSystemPrompt extracts the system prompt from the export default template literal
+// ParseSystemPrompt extracts the system prompt from the export default template literal.
+// The literal is read rather than matched, because a prompt is full of
+// escaped backticks (inline code, fenced blocks) that would end a regex at
+// the first one.
 func ParseSystemPrompt(code string) string {
-	if matches := systemPromptPattern.FindStringSubmatch(code); len(matches) > 1 {
-		return strings.TrimSpace(matches[1])
+	loc := exportDefaultPattern.FindStringIndex(code)
+	if loc == nil || loc[1] >= len(code) || code[loc[1]] != '`' {
+		return ""
 	}
-	return ""
+	body, ok := templateLiteralBody(code[loc[1]+1:])
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(unescapeTemplateLiteral(body))
+}
+
+// templateLiteralBody returns the source text between the opening backtick
+// (already consumed) and the closing one. A backslash escapes the character
+// after it, so \` inside the literal does not end it. ok is false when the
+// literal is never closed.
+func templateLiteralBody(s string) (body string, ok bool) {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '`':
+			return s[:i], true
+		}
+	}
+	return "", false
+}
+
+// unescapeTemplateLiteral resolves the escape sequences a template literal
+// defines that a prompt can plausibly use. Anything else is copied as
+// written, which also leaves a ${...} expression in place.
+func unescapeTemplateLiteral(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' || i+1 >= len(s) {
+			b.WriteByte(s[i])
+			continue
+		}
+		i++
+		switch s[i] {
+		case '`', '\\', '$':
+			b.WriteByte(s[i])
+		case 'n':
+			b.WriteByte('\n')
+		case 't':
+			b.WriteByte('\t')
+		case 'r':
+			b.WriteByte('\r')
+		case '\n':
+			// Line continuation: backslash and line break disappear together.
+		case '\r':
+			if i+1 < len(s) && s[i+1] == '\n' {
+				i++
+			}
+		default:
+			b.WriteByte('\\')
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
+// warnedEarlyPrompts remembers the chatbot versions already reported, so a
+// chatbot that is loaded on every request is logged once per version.
+var warnedEarlyPrompts sync.Map
+
+// earlyPromptEnd reports a prompt that ends early (the line of the backtick
+// that ended it), and whether this is the first load of this chatbot version
+// to see it.
+func (c *Chatbot) earlyPromptEnd() (line int, first bool) {
+	line = promptLiteralEndsEarly(c.Code)
+	if line == 0 {
+		return 0, false
+	}
+	key := c.ID + ":" + strconv.FormatInt(c.UpdatedAt.UnixNano(), 10)
+	_, reported := warnedEarlyPrompts.LoadOrStore(key, struct{}{})
+	return line, !reported
+}
+
+// promptLiteralEndsEarly returns the 1-based line of the backtick that ends
+// the export default template literal before the author meant it to, or 0
+// when the literal is well-formed. An unescaped backtick inside a prompt
+// (inline code, a fenced block) ends it, and the rest of the prompt is then
+// read as code. After a well-formed literal a file continues with ";" or a
+// new statement, so a backtick that shows up before any ";" is prompt text
+// that leaked out of the literal.
+func promptLiteralEndsEarly(code string) int {
+	loc := exportDefaultPattern.FindStringIndex(code)
+	if loc == nil || loc[1] >= len(code) || code[loc[1]] != '`' {
+		return 0
+	}
+	body, ok := templateLiteralBody(code[loc[1]+1:])
+	if !ok {
+		return 0
+	}
+	closing := loc[1] + 1 + len(body) // index of the closing backtick
+	rest := code[closing+1:]
+	if end := strings.IndexByte(rest, ';'); end >= 0 {
+		rest = rest[:end]
+	}
+	if !strings.ContainsRune(rest, '`') {
+		return 0
+	}
+	return 1 + strings.Count(code[:closing], "\n")
 }
 
 // parseCSV parses a comma-separated list of values
@@ -920,6 +1036,21 @@ func (c *Chatbot) PopulateDerivedFields() {
 			} else {
 				c.ReasoningMode = "supervisor"
 			}
+		}
+
+		// Domain prompt opt-out (no DB column)
+		if matches := supervisorDomainPromptPattern.FindStringSubmatch(c.Code); len(matches) > 1 {
+			c.SupervisorDomainPromptDisabled = matches[1] == "false"
+		}
+
+		// An unescaped backtick inside the prompt ends it early, and the rest
+		// of what the author wrote never reaches the model.
+		if line, first := c.earlyPromptEnd(); first {
+			log.Warn().
+				Str("chatbot", c.Name).
+				Int("line", line).
+				Msg("Chatbot prompt ends early: a backtick inside the export default template literal is not escaped, " +
+					"and everything after it is not part of the prompt. Escape it as \\`.")
 		}
 
 		// PageProfiles: parse from code (no DB column for this)

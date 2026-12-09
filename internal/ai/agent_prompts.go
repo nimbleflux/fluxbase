@@ -362,6 +362,41 @@ func BuildDynamicContextForAgent(chatbot *Chatbot, userID string, agentName stri
 	return sb.String()
 }
 
+// domainPromptFrame introduces the chatbot's own prompt to a specialist. The
+// prompt was written for the chatbot as a whole, so parts of it name tools
+// or steps that this one specialist does not have.
+const domainPromptFrame = "The instructions below were written by this chatbot's author for the chatbot as a whole. " +
+	"Follow them for persona, tone, domain rules and output format. " +
+	"They may name tools, data or steps this agent does not have: ignore those parts and use only what this agent has.\n\n"
+
+// DomainPrompt returns the system-message text that carries the chatbot's
+// own prompt (its `export default`) to a specialist agent, or "" when there
+// is nothing to deliver. Before this, only the legacy ReAct loop received
+// it; the specialists got Fluxbase's generic prompt for them alone.
+func DomainPrompt(chatbot *Chatbot) string {
+	if chatbot == nil || chatbot.SupervisorDomainPromptDisabled {
+		return ""
+	}
+	if prompt := ParseSystemPrompt(chatbot.Code); prompt != "" {
+		return domainPromptFrame + prompt
+	}
+	return ""
+}
+
+// SpecialistSystemMessages returns the system messages a specialist starts
+// its request with: Fluxbase's static prompt for that specialist, then the
+// chatbot's own prompt when there is one, then the turn's dynamic context.
+// The static prompt stays first and the dynamic context last, so the
+// cacheable prefix keeps working: the chatbot's prompt changes only when the
+// chatbot does.
+func SpecialistSystemMessages(chatbot *Chatbot, staticPrompt, dynamicContext string) []Message {
+	messages := []Message{{Role: RoleSystem, Content: staticPrompt}}
+	if domain := DomainPrompt(chatbot); domain != "" {
+		messages = append(messages, Message{Role: RoleSystem, Content: domain})
+	}
+	return append(messages, Message{Role: RoleSystem, Content: dynamicContext})
+}
+
 // currentTimeForPrompt is broken out so tests can stub it.
 // ponytail: not production-mockable, but the cost of an interface for one
 // time.Now() call didn't earn itself the complexity.

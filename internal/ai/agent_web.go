@@ -128,10 +128,7 @@ func (a *WebAgent) Run(ctx context.Context, state *State) error {
 	}
 
 	userMsg := state.UserMessage()
-	messages := []Message{
-		{Role: RoleSystem, Content: systemPrompt},
-		{Role: RoleSystem, Content: dynamicContext},
-	}
+	messages := SpecialistSystemMessages(chatbot, systemPrompt, dynamicContext)
 	// Wider history window than the default 4: web-search follow-ups often
 	// depend on trip/city context established in earlier turns ("plan my Berlin
 	// trip" → "what's on there this weekend?"). 10 messages keeps ~3-5 turns

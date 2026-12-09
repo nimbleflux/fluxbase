@@ -296,6 +296,7 @@ Available metadata annotations:
 | `@fluxbase:reasoning-mode`           | `supervisor` (multi-agent pipeline), `react` (think-before-act), `strict`, or `none`                                                                     | `supervisor`              |
 | `@fluxbase:max-iterations`           | Max tool-call iterations per turn                                                                                                                        | `5`                       |
 | `@fluxbase:show-reasoning`           | Expose the agent's reasoning steps to the user                                                                                                           | `false`                   |
+| `@fluxbase:supervisor-domain-prompt` | Deliver the chatbot's own prompt to the specialist agents in supervisor mode (see [Multi-Agent Supervisor](/guides/ai-agents/#the-chatbots-own-prompt))  | `true`                    |
 | `@fluxbase:intent-rules`             | JSON array of keyword → required/forbidden table/tool rules                                                                                              | `[]`                      |
 | `@fluxbase:response-cache`           | Serve single-turn questions from the semantic response cache                                                                                             | `false`                   |
 

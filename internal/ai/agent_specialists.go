@@ -61,10 +61,7 @@ func (a *KBAgent) Run(ctx context.Context, state *State) error {
 		}
 	}
 
-	messages := []Message{
-		{Role: RoleSystem, Content: systemPrompt},
-		{Role: RoleSystem, Content: dynamicContext},
-	}
+	messages := SpecialistSystemMessages(chatbot, systemPrompt, dynamicContext)
 	messages = append(messages, tailMessages(state.ConversationHistory(), 4)...)
 	messages = append(messages, Message{Role: RoleUser, Content: userMsg})
 
@@ -137,10 +134,7 @@ func (a *ActionAgent) Run(ctx context.Context, state *State) error {
 	}
 
 	userMsg := state.UserMessage()
-	messages := []Message{
-		{Role: RoleSystem, Content: systemPrompt},
-		{Role: RoleSystem, Content: dynamicContext},
-	}
+	messages := SpecialistSystemMessages(chatbot, systemPrompt, dynamicContext)
 	messages = append(messages, tailMessages(state.ConversationHistory(), 4)...)
 	messages = append(messages, Message{Role: RoleUser, Content: userMsg})
 
@@ -343,10 +337,7 @@ func (a *ChatAgent) Run(ctx context.Context, state *State) error {
 	}
 
 	userMsg := state.UserMessage()
-	messages := []Message{
-		{Role: RoleSystem, Content: systemPrompt},
-		{Role: RoleSystem, Content: dynamicContext},
-	}
+	messages := SpecialistSystemMessages(chatbot, systemPrompt, dynamicContext)
 	messages = append(messages, tailMessages(state.ConversationHistory(), 4)...)
 	messages = append(messages, Message{Role: RoleUser, Content: userMsg})
 

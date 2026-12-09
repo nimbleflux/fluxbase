@@ -59,6 +59,43 @@ An eighth specialist, the **Web Agent** (`web_search`, `fetch_url`), joins the r
 
 Specialist prompts are small (~100 lines each) and focused. The SQL Agent's prompt _only_ knows about SQL — it cannot see the KB or action tools. This makes wrong-tool selection structurally impossible.
 
+## The chatbot's own prompt
+
+The prompt an author writes in the chatbot's `export default` reaches every specialist. Each one is sent three system messages:
+
+```text
+1. Fluxbase's prompt for that specialist     (what the agent is, which tools it has)
+2. The chatbot's prompt, with a short frame  (who it is for, tone, domain rules, output format)
+3. The turn's dynamic context                (user, time, schema, page focus)
+```
+
+The frame tells the specialist that the prompt was written for the chatbot as a whole. Prompts often describe every agent's job in one place, so a specialist can meet instructions about tools it does not have. It is told to skip those and use what it has.
+
+The order keeps the first two messages stable across turns, so providers that cache a prompt prefix can still do so. The chatbot's prompt changes only when the chatbot does.
+
+Instructions for one specialist only, or for one page only, still belong in the page profile's `suffix` (see [Page-aware chatbots](/guides/ai-chatbots/#page-aware-chatbots)). That text reaches just the agents that run on that page.
+
+The supervisor, synthesizer and verifier do not receive the chatbot's prompt. They route, merge and check; the specialists write the answer.
+
+The prompt is a template literal, so a backtick inside it has to be escaped as `` \` ``. That includes inline code and fenced blocks:
+
+```typescript
+export default `You are a railway assistant.
+Match names loosely, as in \`name ILIKE '%a%'\`.
+Answer with a list of stations.`;
+```
+
+An unescaped backtick ends the prompt at that point. Everything written after it is not part of the prompt, and the model never sees it. Fluxbase logs a `Chatbot prompt ends early` warning, with the line number, the first time it loads such a chatbot.
+
+To stop delivering it:
+
+```typescript
+/**
+ * @fluxbase:supervisor-domain-prompt false
+ */
+export default `You are a helpful assistant.`;
+```
+
 ## Page profiles and routing
 
 A chatbot can restrict the agents a page allows with `@fluxbase:page-contexts` (see [Page-aware chatbots](/guides/ai-chatbots/#page-aware-chatbots)). The per-turn context tells the supervisor which agents are available on the current page and which are not, and it routes within that list. The static routing prompt treats that context as authoritative, including for web search: a page that leaves out `web` never routes to it, even when the chatbot has `@fluxbase:web-search enabled` and declares triggers for it.
@@ -101,6 +138,8 @@ The verifier does **not** block the response permanently. It runs once, reports 
 | Multi-agent investigative  | 5-7 (supervisor + 2 specialists + synthesizer + verifier) | Synthesizer skipped on single-agent routes |
 
 Supervisor mode does not stream tokens: after the specialists and (when routed) the synthesizer/verifier finish, the full answer is emitted as **one** `content` event — perceived latency is therefore higher than legacy `react` mode, which streams as it goes. The trade-off is fewer hallucinated answers and consistent language matching. If the supervisor hits an internal error mid-turn, the chat falls back to the ReAct loop and first emits a `progress` event with step `fallback` so clients can render the mode switch.
+
+Each specialist call carries the chatbot's own prompt as well, on every iteration of its tool loop, so a long prompt is paid for on each of the calls above. It sits before the dynamic context, so providers that cache a prompt prefix can reuse the first two messages while a turn's tool loop runs. Set `@fluxbase:supervisor-domain-prompt false` to leave it out.
 
 ## Opting out
 
