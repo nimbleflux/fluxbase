@@ -33,6 +33,13 @@ func (s *Storage) RegisterWorker(ctx context.Context, worker *WorkerRecord) erro
 	})
 }
 
+// ErrWorkerReaped is returned by UpdateWorkerHeartbeat when the worker's
+// registration row no longer exists — it was swept by the stale-worker
+// cleanup while the worker process is still alive. Such a worker can never
+// claim jobs again (ClaimNextJob requires an existing registration row), so
+// callers must treat this as fatal and replace the worker.
+var ErrWorkerReaped = errors.New("worker registration row is gone (reaped by stale cleanup)")
+
 // UpdateWorkerHeartbeat updates a worker's heartbeat timestamp
 func (s *Storage) UpdateWorkerHeartbeat(ctx context.Context, workerID uuid.UUID, currentJobCount int) error {
 	query := `
@@ -54,6 +61,7 @@ func (s *Storage) UpdateWorkerHeartbeat(ctx context.Context, workerID uuid.UUID,
 			log.Warn().
 				Str("worker_id", workerID.String()).
 				Msg("Heartbeat updated 0 rows - worker not found (likely already reaped by stale cleanup)")
+			return ErrWorkerReaped
 		}
 		return nil
 	})
