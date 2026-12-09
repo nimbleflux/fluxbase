@@ -307,6 +307,44 @@ func TestWebAgent_UsesConfiguredDefaultSearchDepth(t *testing.T) {
 	})
 }
 
+// TestWebAgent_AuditEntryCarriesTheTurnsIds verifies an audit record names
+// the chatbot and user it belongs to, so a row in ai.tool_audit_log can be
+// traced back to the account that caused it. The conversation id stays off:
+// its column has a foreign key, and the conversation is not a stored row
+// for chatbots that don't persist conversations.
+func TestWebAgent_AuditEntryCarriesTheTurnsIds(t *testing.T) {
+	tc := ToolCall{}
+	tc.Function.Name = "web_search"
+	tc.Function.Arguments = `{"query":"Berlin zoo"}`
+
+	t.Run("known chatbot and user", func(t *testing.T) {
+		deps := &AgentDeps{
+			Chatbot: &Chatbot{ID: "11111111-1111-1111-1111-111111111111"},
+			UserID:  "22222222-2222-2222-2222-222222222222",
+		}
+		entry := NewWebAgent(deps).auditEntry(tc)
+
+		require.NotNil(t, entry.ChatbotID)
+		assert.Equal(t, "11111111-1111-1111-1111-111111111111", *entry.ChatbotID)
+		require.NotNil(t, entry.UserID)
+		assert.Equal(t, "22222222-2222-2222-2222-222222222222", *entry.UserID)
+		assert.Nil(t, entry.ConversationID)
+		assert.Equal(t, "web_search", entry.ToolName)
+		assert.Equal(t, "web", entry.Agent)
+		assert.Equal(t, `{"query":"Berlin zoo"}`, string(entry.Arguments))
+	})
+
+	t.Run("anonymous session, chatbot not yet stored", func(t *testing.T) {
+		// An empty id would be stored as a uuid of zeroes and break the
+		// chatbot foreign key, so both fields are left null instead.
+		deps := &AgentDeps{Chatbot: &Chatbot{ID: ""}}
+		entry := NewWebAgent(deps).auditEntry(tc)
+
+		assert.Nil(t, entry.ChatbotID)
+		assert.Nil(t, entry.UserID)
+	})
+}
+
 // TestWebAgent_NilIntegrations_ReturnsErrorNotPanic verifies the Web
 // Agent's nil-safe contract: when no integrations storage is wired into
 // AgentDeps, the agent returns a clean error instead of panicking. This

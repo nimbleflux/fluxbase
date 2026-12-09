@@ -259,14 +259,31 @@ const webBudgetExhaustedMessage = "This turn's web search budget is used up. Do 
 // turn's Tavily budget was spent, so "why did it stop searching" is
 // answerable from ai.tool_audit_log.
 func (a *WebAgent) auditBudgetExhausted(ctx context.Context, tc ToolCall) {
-	a.deps.ToolAuditLogger.Log(ctx, &ToolAuditEntry{
-		ToolName:     tc.Function.Name,
-		ToolType:     "web",
-		Agent:        "web",
-		Arguments:    []byte(tc.Function.Arguments),
-		Success:      boolPtr(false),
-		ErrorMessage: strPtr("refused: per-turn web search budget exhausted"),
-	})
+	entry := a.auditEntry(tc)
+	entry.Success = boolPtr(false)
+	entry.ErrorMessage = strPtr("refused: per-turn web search budget exhausted")
+	a.deps.ToolAuditLogger.Log(ctx, entry)
+}
+
+// auditEntry starts the audit record for one tool call, attributed to the
+// turn's chatbot and user when they are known, so a row can be traced back
+// to the account that caused it. The conversation id is left out on purpose:
+// its column has a foreign key, and the conversation is not a stored row for
+// chatbots that don't persist conversations.
+func (a *WebAgent) auditEntry(tc ToolCall) *ToolAuditEntry {
+	entry := &ToolAuditEntry{
+		ToolName:  tc.Function.Name,
+		ToolType:  "web",
+		Agent:     "web",
+		Arguments: []byte(tc.Function.Arguments),
+	}
+	if chatbot := a.deps.Chatbot; chatbot != nil && chatbot.ID != "" {
+		entry.ChatbotID = strPtr(chatbot.ID)
+	}
+	if a.deps.UserID != "" {
+		entry.UserID = strPtr(a.deps.UserID)
+	}
+	return entry
 }
 
 // executeWebSearch runs a single Tavily /search call.
@@ -318,14 +335,10 @@ func (a *WebAgent) executeWebSearch(ctx context.Context, tc ToolCall, client *in
 	})
 	if err != nil {
 		// Audit the failed web_search so "Tavily isn't firing" is diagnosable.
-		a.deps.ToolAuditLogger.Log(ctx, &ToolAuditEntry{
-			ToolName:     "web_search",
-			ToolType:     "web",
-			Agent:        "web",
-			Arguments:    []byte(tc.Function.Arguments),
-			Success:      boolPtr(false),
-			ErrorMessage: strPtr(fmt.Sprintf("web_search failed: %v", err)),
-		})
+		entry := a.auditEntry(tc)
+		entry.Success = boolPtr(false)
+		entry.ErrorMessage = strPtr(fmt.Sprintf("web_search failed: %v", err))
+		a.deps.ToolAuditLogger.Log(ctx, entry)
 		return fmt.Sprintf("Error running web_search: %v", err)
 	}
 
@@ -348,15 +361,11 @@ func (a *WebAgent) executeWebSearch(ctx context.Context, tc ToolCall, client *in
 
 	// Audit the successful web_search with structured metadata (result count,
 	// top URL) so post-hoc inspection shows what was searched and returned.
-	a.deps.ToolAuditLogger.Log(ctx, &ToolAuditEntry{
-		ToolName:      "web_search",
-		ToolType:      "web",
-		Agent:         "web",
-		Arguments:     []byte(tc.Function.Arguments),
-		Success:       boolPtr(true),
-		ResultSummary: strPtr(fmt.Sprintf("query=%q → %d results", args.Query, len(result.Results))),
-		ResultMeta:    []byte(fmt.Sprintf(`{"query":%q,"results":%d,"top_url":%q}`, args.Query, len(result.Results), topURL)),
-	})
+	entry := a.auditEntry(tc)
+	entry.Success = boolPtr(true)
+	entry.ResultSummary = strPtr(fmt.Sprintf("query=%q → %d results", args.Query, len(result.Results)))
+	entry.ResultMeta = []byte(fmt.Sprintf(`{"query":%q,"results":%d,"top_url":%q}`, args.Query, len(result.Results), topURL))
+	a.deps.ToolAuditLogger.Log(ctx, entry)
 	return formatted
 }
 
@@ -383,38 +392,26 @@ func (a *WebAgent) executeFetchURL(ctx context.Context, tc ToolCall, client *int
 
 	result, err := client.Extract(ctx, integrations.ExtractOptions{URLs: []string{args.URL}})
 	if err != nil {
-		a.deps.ToolAuditLogger.Log(ctx, &ToolAuditEntry{
-			ToolName:     "fetch_url",
-			ToolType:     "web",
-			Agent:        "web",
-			Arguments:    []byte(tc.Function.Arguments),
-			Success:      boolPtr(false),
-			ErrorMessage: strPtr(fmt.Sprintf("fetch_url failed: %v", err)),
-		})
+		entry := a.auditEntry(tc)
+		entry.Success = boolPtr(false)
+		entry.ErrorMessage = strPtr(fmt.Sprintf("fetch_url failed: %v", err))
+		a.deps.ToolAuditLogger.Log(ctx, entry)
 		return fmt.Sprintf("Error running fetch_url: %v", err)
 	}
 	if len(result.Results) == 0 {
-		a.deps.ToolAuditLogger.Log(ctx, &ToolAuditEntry{
-			ToolName:      "fetch_url",
-			ToolType:      "web",
-			Agent:         "web",
-			Arguments:     []byte(tc.Function.Arguments),
-			Success:       boolPtr(false),
-			ErrorMessage:  strPtr("Tavily returned no results"),
-			ResultSummary: strPtr(fmt.Sprintf("url=%q → no results", args.URL)),
-		})
+		entry := a.auditEntry(tc)
+		entry.Success = boolPtr(false)
+		entry.ErrorMessage = strPtr("Tavily returned no results")
+		entry.ResultSummary = strPtr(fmt.Sprintf("url=%q → no results", args.URL))
+		a.deps.ToolAuditLogger.Log(ctx, entry)
 		return "Error: Tavily returned no results for this URL"
 	}
 	r := result.Results[0]
 	if r.Failed {
-		a.deps.ToolAuditLogger.Log(ctx, &ToolAuditEntry{
-			ToolName:     "fetch_url",
-			ToolType:     "web",
-			Agent:        "web",
-			Arguments:    []byte(tc.Function.Arguments),
-			Success:      boolPtr(false),
-			ErrorMessage: strPtr(r.Error),
-		})
+		entry := a.auditEntry(tc)
+		entry.Success = boolPtr(false)
+		entry.ErrorMessage = strPtr(r.Error)
+		a.deps.ToolAuditLogger.Log(ctx, entry)
 		return fmt.Sprintf("Error extracting %s: %s", r.URL, r.Error)
 	}
 	// ponytail: cap content at 8KB so we don't blow the LLM context window.
@@ -424,14 +421,10 @@ func (a *WebAgent) executeFetchURL(ctx context.Context, tc ToolCall, client *int
 	if len(content) > maxLen {
 		content = truncateUTF8(content, maxLen) + "\n\n[... content truncated at 8KB ...]"
 	}
-	a.deps.ToolAuditLogger.Log(ctx, &ToolAuditEntry{
-		ToolName:      "fetch_url",
-		ToolType:      "web",
-		Agent:         "web",
-		Arguments:     []byte(tc.Function.Arguments),
-		Success:       boolPtr(true),
-		ResultSummary: strPtr(fmt.Sprintf("url=%q → %d bytes", args.URL, len(r.RawContent))),
-	})
+	entry := a.auditEntry(tc)
+	entry.Success = boolPtr(true)
+	entry.ResultSummary = strPtr(fmt.Sprintf("url=%q → %d bytes", args.URL, len(r.RawContent)))
+	a.deps.ToolAuditLogger.Log(ctx, entry)
 	return fmt.Sprintf("URL: %s\n\n%s", r.URL, content)
 }
 

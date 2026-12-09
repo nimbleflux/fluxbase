@@ -209,6 +209,32 @@ jobs:
             exit 1
           fi
 
+      # The per-schema diff treats the schema files as the only record of
+      # grants: a privilege that bootstrap's default privileges handed out and
+      # no file declares is revoked again on a later boot. That is how
+      # ai.tool_audit_log ended up with no grant for any role and the tool
+      # audit log stayed empty in production. The Go DB-backed tests cannot
+      # see this class: CI provisions their database with psql, not with this
+      # boot sequence. So assert the privileges the converged database has.
+      - name: AI service roles keep the grants their agents need
+        run: |
+          MISSING=$(${{ env.COMPOSE }} exec -T postgres sh -c 'psql -U "${POSTGRES_USER:-fluxbase}" -d "${POSTGRES_DB:-fluxbase}" -At' <<'SQL'
+          SELECT role || ' on ' || tbl || ' lacks ' || priv
+          FROM (VALUES
+            ('service_role',   'ai.tool_integrations', 'SELECT'),
+            ('service_role',   'ai.tool_audit_log',    'INSERT'),
+            ('tenant_service', 'ai.tool_audit_log',    'INSERT')
+          ) AS needed (role, tbl, priv)
+          WHERE NOT has_table_privilege(role, tbl, priv);
+          SQL
+          )
+          if [ -n "$MISSING" ]; then
+            echo "::error::Grants missing after the declarative schema converged:"
+            echo "$MISSING"
+            exit 1
+          fi
+          echo "AI service-role grants present"
+
       - name: Dump stack logs on failure
         if: failure()
         run: ${{ env.COMPOSE }} logs --tail=300 || true
@@ -335,6 +361,28 @@ jobs:
             cat /tmp/admin-body.json || true
             exit 1
           fi
+
+      # Same assertion as the fresh-boot job, on the path a live deployment
+      # takes: the previous release's database has no grants on these tables,
+      # so this branch's schema files have to add them.
+      - name: AI service roles keep the grants their agents need after upgrade
+        run: |
+          MISSING=$(${{ env.COMPOSE }} exec -T postgres sh -c 'psql -U "${POSTGRES_USER:-fluxbase}" -d "${POSTGRES_DB:-fluxbase}" -At' <<'SQL'
+          SELECT role || ' on ' || tbl || ' lacks ' || priv
+          FROM (VALUES
+            ('service_role',   'ai.tool_integrations', 'SELECT'),
+            ('service_role',   'ai.tool_audit_log',    'INSERT'),
+            ('tenant_service', 'ai.tool_audit_log',    'INSERT')
+          ) AS needed (role, tbl, priv)
+          WHERE NOT has_table_privilege(role, tbl, priv);
+          SQL
+          )
+          if [ -n "$MISSING" ]; then
+            echo "::error::Grants missing after the upgrade converged the schema:"
+            echo "$MISSING"
+            exit 1
+          fi
+          echo "AI service-role grants present after upgrade"
 
       - name: Dump stack logs on failure
         if: failure()

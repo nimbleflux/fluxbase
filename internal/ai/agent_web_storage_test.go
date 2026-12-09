@@ -2,9 +2,11 @@ package ai
 
 import (
 	"bytes"
+	"context"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -15,13 +17,19 @@ import (
 // TestWebAgent_ResolvesAdminUISavedTavilyKey covers the path a deployment
 // takes when the Tavily key is saved through the admin UI rather than an
 // environment variable: a row in ai.tool_integrations. The web agent must
-// resolve that row, decrypt the key, and honour the row's settings.
+// resolve that row, decrypt the key, honour the row's settings, and record
+// the search in ai.tool_audit_log.
 //
 // Row visibility follows the session's tenant scope (auth.has_tenant_access):
 // a tenantless session sees instance-wide rows only, and a tenant session
 // sees only that tenant's rows. Each case therefore pairs a row with a
 // session in the same scope. An instance-wide key does not serve tenant
 // sessions; deployments that want one key for everyone use the env var.
+//
+// Both the key lookup and the audit write run as service_role (no tenant)
+// or tenant_service (tenant), so both tables need grants for those roles.
+// A deployment whose app user is not a superuser fails with "permission
+// denied" otherwise, and the audit failure is silent by design.
 func TestWebAgent_ResolvesAdminUISavedTavilyKey(t *testing.T) {
 	requireDB(t)
 
@@ -38,6 +46,7 @@ func TestWebAgent_ResolvesAdminUISavedTavilyKey(t *testing.T) {
 			if tc.tenantID != "" {
 				ctx = database.ContextWithTenant(ctx, tc.tenantID)
 			}
+			userID := uuid.NewString()
 
 			stub := newTavilyStub()
 			defer stub.Close()
@@ -59,6 +68,11 @@ func TestWebAgent_ResolvesAdminUISavedTavilyKey(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() {
 				_ = storage.DeleteIntegration(ctx, tc.tenantID, created.ID)
+				_ = aiTestDB.ExecuteWithAdminRole(context.Background(), func(tx pgx.Tx) error {
+					_, err := tx.Exec(context.Background(),
+						`DELETE FROM ai.tool_audit_log WHERE user_id = $1`, userID)
+					return err
+				})
 			})
 
 			provider := newFakeProvider("test")
@@ -70,10 +84,12 @@ func TestWebAgent_ResolvesAdminUISavedTavilyKey(t *testing.T) {
 					Model:            "gpt-4",
 					WebSearchEnabled: true,
 				},
-				Provider:       provider,
-				Integrations:   storage,
-				Sender:         newCaptureSender(),
-				ConversationID: "conv-test",
+				Provider:        provider,
+				Integrations:    storage,
+				ToolAuditLogger: NewToolAuditLogger(aiTestDB),
+				UserID:          userID,
+				Sender:          newCaptureSender(),
+				ConversationID:  uuid.NewString(),
 			}
 			state := NewState()
 			state.SetUserMessage("what time does the zoo close?")
@@ -86,6 +102,12 @@ func TestWebAgent_ResolvesAdminUISavedTavilyKey(t *testing.T) {
 				"the key must be read back decrypted")
 			assert.Equal(t, "advanced", searches[0]["search_depth"],
 				"the row's default search depth must apply")
+
+			var auditRows int
+			require.NoError(t, aiTestDB.Pool().QueryRow(ctx,
+				`SELECT count(*) FROM ai.tool_audit_log WHERE tool_name = 'web_search' AND user_id = $1`,
+				userID).Scan(&auditRows))
+			assert.Equal(t, 1, auditRows, "the search must be recorded in ai.tool_audit_log")
 		})
 	}
 }
