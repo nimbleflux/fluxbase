@@ -44,7 +44,7 @@ type AgentDeps struct {
 	RAGService *RAGService
 
 	// MCPExecutor dispatches MCP tool calls (query_table, invoke_function,
-	// rpc_call, etc.). Required for Action agent.
+	// invoke_rpc, etc.). Required for Action agent.
 	MCPExecutor *MCPToolExecutor
 
 	// MCPAuthCtx is the auth context for MCP tool execution.

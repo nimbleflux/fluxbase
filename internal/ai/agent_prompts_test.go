@@ -19,8 +19,23 @@ func TestBuildSupervisorPrompt_WebSearchEnabled(t *testing.T) {
 		if !strings.Contains(got, "web search IS ENABLED") {
 			t.Error("web-enabled suffix not appended when WebSearchEnabled=true")
 		}
-		if !strings.Contains(got, "available RIGHT NOW") {
-			t.Error("expected explicit 'available RIGHT NOW' directive")
+		if !strings.Contains(got, "available on every page that allows it") {
+			t.Error("expected an explicit availability statement")
+		}
+	})
+
+	t.Run("web suffix defers to the page context", func(t *testing.T) {
+		// A page profile can exclude "web" even when the chatbot has web
+		// search enabled. The static suffix must not claim unconditional
+		// availability, or it contradicts the dynamic "Agents NOT available
+		// on this page" line and the model picks one at random.
+		got := BuildSupervisorPrompt(&Chatbot{WebSearchEnabled: true})
+
+		if strings.Contains(got, "available RIGHT NOW") {
+			t.Error("suffix must not claim web is available RIGHT NOW; a page profile can exclude it")
+		}
+		if !strings.Contains(got, "PAGE CONTEXT IS AUTHORITATIVE") {
+			t.Error("suffix must say the page context wins when it excludes web")
 		}
 	})
 
@@ -86,6 +101,10 @@ func TestBuildSupervisorPrompt_SupervisorWebTriggers(t *testing.T) {
 		if !strings.Contains(got, "you MUST include \"web\" in the route") {
 			t.Error("missing MUST-include directive")
 		}
+		// ...but only where the page allows web
+		if !strings.Contains(got, "whenever the Page Context allows it") {
+			t.Error("MUST-include directive must be conditional on the page allowing web")
+		}
 	})
 
 	t.Run("triggers absent -> no chatbot-specific section", func(t *testing.T) {
@@ -130,6 +149,34 @@ func TestBuildSupervisorPrompt_SupervisorWebTriggers(t *testing.T) {
 		}
 		if BuildSupervisorPrompt(c1) != BuildSupervisorPrompt(c2) {
 			t.Error("prompt differs between identical chatbot configs — breaks provider caching")
+		}
+	})
+}
+
+func TestBuildAgentPrompts_OfferOnlyRealTools(t *testing.T) {
+	t.Parallel()
+
+	// A prompt that names a tool the request doesn't carry makes the model
+	// call it and spend an iteration on "unknown tool".
+	t.Run("action prompt names invoke_rpc, the tool that exists", func(t *testing.T) {
+		t.Parallel()
+		action := BuildActionAgentPrompt(nil)
+		if !strings.Contains(action, "invoke_rpc") {
+			t.Error("action prompt must name invoke_rpc")
+		}
+		if strings.Contains(action, "rpc_call") {
+			t.Error("action prompt names rpc_call, which is not a tool")
+		}
+	})
+
+	t.Run("KB prompt does not claim a tool it doesn't have", func(t *testing.T) {
+		t.Parallel()
+		kb := BuildKBAgentPrompt(nil)
+		if strings.Contains(kb, "access to the search_vectors tool") {
+			t.Error("KB agent has no tools; retrieval runs before the model does")
+		}
+		if !strings.Contains(kb, "Retrieved Context") {
+			t.Error("KB prompt must say where its documents come from")
 		}
 	})
 }

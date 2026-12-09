@@ -212,7 +212,7 @@ Server initialization uses a module-based dependency injection system:
 - `internal/ai/graph.go` - Generic graph executor: nodes, edges, conditional edges, parallel fan-out, cycle detection, mutex-safe `State` with typed accessors.
 - `internal/ai/supervisor_graph.go` - Concrete graph wiring for one chatbot turn: supervisor → router → specialists → synthesizer → verifier.
 - `internal/ai/agent_deps.go` - `AgentDeps` bundle (chatbot, provider, services, sender) + `AgentEventSender` interface for WS events.
-- `internal/ai/agent_supervisor.go` - Routing LLM call. Parses JSON `SupervisorPlan` (route, language, investigative flag, min_tool_calls). Applies page-profile whitelist.
+- `internal/ai/agent_supervisor.go` - Routing LLM call. Parses JSON `SupervisorPlan` (route, language, investigative flag, min_tool_calls). Applies page-profile whitelist and records the agents it removed in `SupervisorPlan.Dropped`; an emptied route falls back to the page's first listed agent.
 - `internal/ai/agent_specialists.go` - SQL, KB, Action, Chat agents. Each has a focused prompt + tool whitelist + bounded internal loop.
 - `internal/ai/agent_web.go` - Web Agent specialist. Calls Tavily via the integrations storage; opt-in per chatbot via `@fluxbase:web-search`. Bounded per turn (6 model iterations, 8 Tavily calls) independently of `@fluxbase:max-iterations`; applies the integration's `default_depth` when the model omits one.
 - `internal/ai/agent_synthesizer_verifier.go` - Synthesizer (merges multi-agent output) + Verifier (Unicode-script language check + optional LLM grounding check on investigative turns).

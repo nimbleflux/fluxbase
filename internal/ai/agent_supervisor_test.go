@@ -111,7 +111,7 @@ func TestSupervisorAgent_PageProfileWhitelist_FiltersRoute(t *testing.T) {
 	assert.Equal(t, []string{"sql"}, plan.Route)
 }
 
-func TestSupervisorAgent_PageProfileFiltersAll_FallsBackToChat(t *testing.T) {
+func TestSupervisorAgent_PageProfileFiltersAll_FallsBackToChat_WhenPageAllowsIt(t *testing.T) {
 	provider := newFakeProvider("test")
 	// LLM routes to sql, but page profile only allows chat
 	provider.QueueResponse(newSimpleResponse(`{"user_language":"English","route":["sql"],"is_investigative":true,"min_tool_calls":1}`))
@@ -133,6 +133,107 @@ func TestSupervisorAgent_PageProfileFiltersAll_FallsBackToChat(t *testing.T) {
 	planVal, _ := state.Get(SupervisorPlanKey)
 	plan := planVal.(*SupervisorPlan)
 	assert.Equal(t, []string{"chat"}, plan.Route)
+	assert.Equal(t, []string{"sql"}, plan.Dropped,
+		"the agents the page excluded must be recorded on the plan")
+}
+
+// TestSupervisorAgent_PageProfileWithoutChat_RoutesGreetingToFirstAllowedAgent
+// covers the profile shape that turns "hi" into a SQL investigation: the
+// model routes a greeting to "chat", but the page doesn't allow "chat". The
+// route then goes to the first agent the page does allow, and the plan says
+// so instead of hiding the substitution.
+func TestSupervisorAgent_PageProfileWithoutChat_RoutesGreetingToFirstAllowedAgent(t *testing.T) {
+	provider := newFakeProvider("test")
+	provider.QueueResponse(newSimpleResponse(`{"user_language":"English","route":["chat"],"is_investigative":false,"min_tool_calls":0}`))
+
+	deps := &AgentDeps{
+		Chatbot:     &Chatbot{Name: "test", Model: "gpt-4"},
+		Provider:    provider,
+		PageProfile: &PageProfile{Page: "data", Agents: []string{"sql", "kb", "action"}},
+	}
+	state := NewState()
+	state.SetUserMessage("hi")
+	state.SetPageProfile(deps.PageProfile)
+	require.NoError(t, NewSupervisorAgent(deps).Run(context.Background(), state))
+
+	planVal, _ := state.Get(SupervisorPlanKey)
+	plan := planVal.(*SupervisorPlan)
+	assert.Equal(t, []string{"sql"}, plan.Route)
+	assert.Equal(t, []string{"chat"}, plan.Dropped)
+}
+
+// TestSupervisorAgent_PageProfileDropsDisallowedAgents_AndKeepsTheRest
+// verifies a partially disallowed route keeps its allowed agents and
+// records only the ones it lost.
+func TestSupervisorAgent_PageProfileDropsDisallowedAgents_AndKeepsTheRest(t *testing.T) {
+	provider := newFakeProvider("test")
+	// Model wants web + action; the page allows sql + action only.
+	provider.QueueResponse(newSimpleResponse(`{"user_language":"English","route":["web","action"],"requires_synthesis":true,"is_investigative":false,"min_tool_calls":0}`))
+
+	deps := &AgentDeps{
+		Chatbot:     &Chatbot{Name: "test", Model: "gpt-4", WebSearchEnabled: true},
+		Provider:    provider,
+		PageProfile: &PageProfile{Page: "no-web", Agents: []string{"sql", "action"}},
+	}
+	state := NewState()
+	state.SetUserMessage("what's on this weekend? add it to my plan")
+	state.SetPageProfile(deps.PageProfile)
+	require.NoError(t, NewSupervisorAgent(deps).Run(context.Background(), state))
+
+	planVal, _ := state.Get(SupervisorPlanKey)
+	plan := planVal.(*SupervisorPlan)
+	assert.Equal(t, []string{"action"}, plan.Route)
+	assert.Equal(t, []string{"web"}, plan.Dropped)
+}
+
+// TestSupervisorAgent_FallbackGoesToFirstListedAgent: when the page
+// excludes every requested agent, the turn goes to the first agent the page
+// lists. That entry is the page's primary specialist, with the tools and
+// instructions appropriate for the page; "chat", even when allowed, would
+// ignore the page's output rules.
+func TestSupervisorAgent_FallbackGoesToFirstListedAgent(t *testing.T) {
+	provider := newFakeProvider("test")
+	provider.QueueResponse(newSimpleResponse(`{"user_language":"English","route":["web"],"is_investigative":true,"min_tool_calls":1}`))
+
+	deps := &AgentDeps{
+		Chatbot:     &Chatbot{Name: "test", Model: "gpt-4", WebSearchEnabled: true},
+		Provider:    provider,
+		PageProfile: &PageProfile{Page: "no-web", Agents: []string{"action", "chat"}},
+	}
+	state := NewState()
+	state.SetUserMessage("plan something for this weekend")
+	state.SetPageProfile(deps.PageProfile)
+	require.NoError(t, NewSupervisorAgent(deps).Run(context.Background(), state))
+
+	planVal, _ := state.Get(SupervisorPlanKey)
+	plan := planVal.(*SupervisorPlan)
+	assert.Equal(t, []string{"action"}, plan.Route)
+	assert.Equal(t, []string{"web"}, plan.Dropped)
+}
+
+// TestSupervisorAgent_FallbackToChat_IsNotInvestigative: when every
+// requested agent is excluded and "chat" is the page's fallback, the turn
+// has no tools behind it. Keeping is_investigative would send a tool-less
+// reply to the grounding verifier.
+func TestSupervisorAgent_FallbackToChat_IsNotInvestigative(t *testing.T) {
+	provider := newFakeProvider("test")
+	provider.QueueResponse(newSimpleResponse(`{"user_language":"English","route":["sql"],"is_investigative":true,"min_tool_calls":2}`))
+
+	deps := &AgentDeps{
+		Chatbot:     &Chatbot{Name: "test", Model: "gpt-4"},
+		Provider:    provider,
+		PageProfile: &PageProfile{Page: "chat-only", Agents: []string{"chat"}},
+	}
+	state := NewState()
+	state.SetUserMessage("count users")
+	state.SetPageProfile(deps.PageProfile)
+	require.NoError(t, NewSupervisorAgent(deps).Run(context.Background(), state))
+
+	planVal, _ := state.Get(SupervisorPlanKey)
+	plan := planVal.(*SupervisorPlan)
+	assert.Equal(t, []string{"chat"}, plan.Route)
+	assert.False(t, plan.IsInvestigative)
+	assert.Zero(t, plan.MinToolCalls)
 }
 
 func TestSupervisorAgent_InvestigativeWithoutMinCalls_DefaultsTo1(t *testing.T) {

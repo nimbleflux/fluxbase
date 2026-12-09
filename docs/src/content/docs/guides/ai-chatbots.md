@@ -267,37 +267,37 @@ export const tools = [
 
 Available metadata annotations:
 
-| Annotation                           | Description                                                        | Default                   |
-| ------------------------------------ | ------------------------------------------------------------------ | ------------------------- |
-| `@fluxbase:description`              | Short description of the chatbot                                   | Required                  |
-| `@fluxbase:allowed-tables`           | Comma-separated table names or `*`                                 | `*`                       |
-| `@fluxbase:allowed-operations`       | Allowed SQL operations (SELECT, INSERT, etc.)                      | `SELECT`                  |
-| `@fluxbase:allowed-schemas`          | Allowed database schemas                                           | `public`                  |
-| `@fluxbase:max-tokens`               | Maximum tokens per response                                        | `4096`                    |
-| `@fluxbase:temperature`              | LLM temperature (0.0-2.0)                                          | `0.7`                     |
-| `@fluxbase:response-language`        | Response language: `auto` (match user), ISO code, or name          | `auto`                    |
-| `@fluxbase:persist-conversations`    | Save conversation history                                          | `false`                   |
-| `@fluxbase:conversation-ttl`         | Conversation TTL in hours                                          | `24`                      |
-| `@fluxbase:max-turns`                | Max messages in conversation                                       | `50`                      |
-| `@fluxbase:rate-limit`               | Requests per minute (write as `N/min`)                            | `20`                      |
-| `@fluxbase:daily-limit`              | Requests per day                                                   | `500`                     |
-| `@fluxbase:token-budget`             | Max tokens per day (write as `N/day`)                              | `100000`                  |
-| `@fluxbase:allow-unauthenticated`    | Allow anonymous access                                             | `false`                   |
-| `@fluxbase:public`                   | Show in public chatbot list                                        | `true`                    |
-| `@fluxbase:http-allowed-domains`     | Domains chatbot can fetch (comma-separated)                        | `""` (disabled)           |
-| `@fluxbase:knowledge-base`           | Name of knowledge base for RAG (can specify multiple)              | -                         |
-| `@fluxbase:rag-max-chunks`           | Maximum chunks to retrieve for RAG context                         | `5`                       |
-| `@fluxbase:rag-similarity-threshold` | Minimum similarity score for RAG (0.0-1.0)                         | `0.7`                     |
-| `@fluxbase:rag-graph-boost-weight`   | Re-rank RAG chunks by entity salience (0.0=off, 1.0=fully entity-driven). See [Graph-Boosted Retrieval](/guides/knowledge-bases#graph-boosted-retrieval) | `0` (off) |
-| `@fluxbase:required-settings`        | Setting keys to load for template resolution                       | -                         |
-| `@fluxbase:mcp-tools`                | Comma-separated MCP tools to enable (see [MCP Tools](#mcp-tools))  | `""` (legacy execute_sql) |
-| `@fluxbase:use-mcp-schema`           | Fetch schema from MCP resources instead of direct DB introspection | `false`                   |
-| `@fluxbase:model`                    | LLM model override (e.g. `gpt-4o`, `claude-3-5-sonnet`)            | provider default          |
-| `@fluxbase:reasoning-mode`           | `supervisor` (multi-agent pipeline), `react` (think-before-act), `strict`, or `none` | `supervisor` |
-| `@fluxbase:max-iterations`           | Max tool-call iterations per turn                                  | `5`                       |
-| `@fluxbase:show-reasoning`           | Expose the agent's reasoning steps to the user                     | `false`                   |
-| `@fluxbase:intent-rules`             | JSON array of keyword → required/forbidden table/tool rules        | `[]`                      |
-| `@fluxbase:response-cache`           | Serve single-turn questions from the semantic response cache        | `false`                   |
+| Annotation                           | Description                                                                                                                                              | Default                   |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| `@fluxbase:description`              | Short description of the chatbot                                                                                                                         | Required                  |
+| `@fluxbase:allowed-tables`           | Comma-separated table names or `*`                                                                                                                       | `*`                       |
+| `@fluxbase:allowed-operations`       | Allowed SQL operations (SELECT, INSERT, etc.)                                                                                                            | `SELECT`                  |
+| `@fluxbase:allowed-schemas`          | Allowed database schemas                                                                                                                                 | `public`                  |
+| `@fluxbase:max-tokens`               | Maximum tokens per response                                                                                                                              | `4096`                    |
+| `@fluxbase:temperature`              | LLM temperature (0.0-2.0)                                                                                                                                | `0.7`                     |
+| `@fluxbase:response-language`        | Response language: `auto` (match user), ISO code, or name                                                                                                | `auto`                    |
+| `@fluxbase:persist-conversations`    | Save conversation history                                                                                                                                | `false`                   |
+| `@fluxbase:conversation-ttl`         | Conversation TTL in hours                                                                                                                                | `24`                      |
+| `@fluxbase:max-turns`                | Max messages in conversation                                                                                                                             | `50`                      |
+| `@fluxbase:rate-limit`               | Requests per minute (write as `N/min`)                                                                                                                   | `20`                      |
+| `@fluxbase:daily-limit`              | Requests per day                                                                                                                                         | `500`                     |
+| `@fluxbase:token-budget`             | Max tokens per day (write as `N/day`)                                                                                                                    | `100000`                  |
+| `@fluxbase:allow-unauthenticated`    | Allow anonymous access                                                                                                                                   | `false`                   |
+| `@fluxbase:public`                   | Show in public chatbot list                                                                                                                              | `true`                    |
+| `@fluxbase:http-allowed-domains`     | Domains chatbot can fetch (comma-separated)                                                                                                              | `""` (disabled)           |
+| `@fluxbase:knowledge-base`           | Name of knowledge base for RAG (can specify multiple)                                                                                                    | -                         |
+| `@fluxbase:rag-max-chunks`           | Maximum chunks to retrieve for RAG context                                                                                                               | `5`                       |
+| `@fluxbase:rag-similarity-threshold` | Minimum similarity score for RAG (0.0-1.0)                                                                                                               | `0.7`                     |
+| `@fluxbase:rag-graph-boost-weight`   | Re-rank RAG chunks by entity salience (0.0=off, 1.0=fully entity-driven). See [Graph-Boosted Retrieval](/guides/knowledge-bases#graph-boosted-retrieval) | `0` (off)                 |
+| `@fluxbase:required-settings`        | Setting keys to load for template resolution                                                                                                             | -                         |
+| `@fluxbase:mcp-tools`                | Comma-separated MCP tools to enable (see [MCP Tools](#mcp-tools))                                                                                        | `""` (legacy execute_sql) |
+| `@fluxbase:use-mcp-schema`           | Fetch schema from MCP resources instead of direct DB introspection                                                                                       | `false`                   |
+| `@fluxbase:model`                    | LLM model override (e.g. `gpt-4o`, `claude-3-5-sonnet`)                                                                                                  | provider default          |
+| `@fluxbase:reasoning-mode`           | `supervisor` (multi-agent pipeline), `react` (think-before-act), `strict`, or `none`                                                                     | `supervisor`              |
+| `@fluxbase:max-iterations`           | Max tool-call iterations per turn                                                                                                                        | `5`                       |
+| `@fluxbase:show-reasoning`           | Expose the agent's reasoning steps to the user                                                                                                           | `false`                   |
+| `@fluxbase:intent-rules`             | JSON array of keyword → required/forbidden table/tool rules                                                                                              | `[]`                      |
+| `@fluxbase:response-cache`           | Serve single-turn questions from the semantic response cache                                                                                             | `false`                   |
 
 ### Reasoning Mode
 
@@ -739,15 +739,16 @@ const { data, error } = await client.admin.ai.createProvider({
 
 // Create an Anthropic Claude provider (supports explicit prompt caching via
 // cache_control breakpoints — see Prompt Caching below)
-const { data: anthropic, error: anthropicErr } = await client.admin.ai.createProvider({
-  name: "anthropic-main",
-  display_name: "Anthropic Claude",
-  provider_type: "anthropic",
-  config: {
-    api_key: "sk-ant-...",
-    model: "claude-sonnet-4-5-20250929",
-  },
-});
+const { data: anthropic, error: anthropicErr } =
+  await client.admin.ai.createProvider({
+    name: "anthropic-main",
+    display_name: "Anthropic Claude",
+    provider_type: "anthropic",
+    config: {
+      api_key: "sk-ant-...",
+      model: "claude-sonnet-4-5-20250929",
+    },
+  });
 
 // Set as default
 await client.admin.ai.setDefaultProvider("provider-id");
@@ -882,32 +883,37 @@ Every chat turn ends with a `done` WebSocket event. The payload extends the basi
 ```typescript
 chat.onDone((usage, conversationId, extras) => {
   // Token accounting for the turn that just finished
-  console.log(usage?.prompt_tokens, usage?.completion_tokens)
+  console.log(usage?.prompt_tokens, usage?.completion_tokens);
   // cached_tokens: subset of prompt_tokens served from the provider's prompt
   // cache (0 when caching didn't fire). See Prompt Caching below.
-  console.log(`  cached: ${usage?.cached_tokens ?? 0}`)
+  console.log(`  cached: ${usage?.cached_tokens ?? 0}`);
 
   // Per-user daily quota snapshot at turn end (omitted when the chatbot has
   // no daily-limit / token-budget configured).
   if (extras?.daily_quota) {
-    const reqLeft = extras.daily_quota.requests.limit - extras.daily_quota.requests.used
-    const tokLeft = extras.daily_quota.tokens.limit - extras.daily_quota.tokens.used
-    console.log(`${reqLeft} requests / ${tokLeft} tokens left today`)
+    const reqLeft =
+      extras.daily_quota.requests.limit - extras.daily_quota.requests.used;
+    const tokLeft =
+      extras.daily_quota.tokens.limit - extras.daily_quota.tokens.used;
+    console.log(`${reqLeft} requests / ${tokLeft} tokens left today`);
   }
 
   // Intent rules that fired for this turn (omitted when none match or no
   // rules are configured). Use this to log and tune @fluxbase:intent-rules.
   for (const rule of extras?.matched_intent_rules ?? []) {
-    console.log(`Rule fired: "${rule.keyword}" →`, rule)
+    console.log(`Rule fired: "${rule.keyword}" →`, rule);
   }
-})
+});
 ```
 
 For the initial load (before any turn is sent), use `fluxbase.ai.getUsage(chatbotId)` to fetch the same quota snapshot via REST:
 
 ```typescript
-const { data, error } = await client.ai.getUsage('chatbot-uuid')
-if (data) console.log(`${data.requests.limit - data.requests.used} requests left today`)
+const { data, error } = await client.ai.getUsage("chatbot-uuid");
+if (data)
+  console.log(
+    `${data.requests.limit - data.requests.used} requests left today`,
+  );
 ```
 
 :::note
@@ -921,7 +927,7 @@ Fluxbase enables provider-side prompt caching so the static portion of your chat
 **How it works:**
 
 - The static system prompt (your `export default` text + schema description + query guidelines + intent rules) is sent as a separate system message at the start of the conversation.
-- The dynamic per-turn context (current user ID, current time, RAG retrieval) is sent as a *second* system message after the static one, so the static prefix is byte-identical across turns.
+- The dynamic per-turn context (current user ID, current time, RAG retrieval) is sent as a _second_ system message after the static one, so the static prefix is byte-identical across turns.
 - OpenAI caches the byte-identical prefix automatically (≥1024 tokens).
 - Anthropic (when configured as the provider) marks the static system block and the last tool definition with `cache_control: {type: "ephemeral"}`, the explicit-cache model. Cached reads are billed at **0.1x** instead of 1x.
 
@@ -936,6 +942,7 @@ Cached input tokens are billed at **0x** against the chatbot's `@fluxbase:token-
 **Cache-breakers to avoid in your prompt:**
 
 The static prefix is cached up to the first differing token. To maximize cache hits:
+
 - Avoid `{{user_id}}` and user-scoped `{{user:key}}` templates near the top of the system prompt — these vary per user. (Fluxbase already moves `Current user ID` into the dynamic context; user-injected templates in your prompt are your responsibility.)
 - Don't put timestamps, request IDs, or other per-turn values in the static portion.
 
@@ -945,19 +952,19 @@ By default, Fluxbase chatbots run in **supervisor mode** — a multi-agent pipel
 
 Supervisor mode addresses two common failure modes of single-agent chatbots:
 
-- **Wrong tool selection**: a single agent given every tool sometimes answers from memory instead of running SQL. In supervisor mode, the SQL Agent *only* has the `execute_sql` tool — it cannot make this mistake.
+- **Wrong tool selection**: a single agent given every tool sometimes answers from memory instead of running SQL. In supervisor mode, the SQL Agent _only_ has the `execute_sql` tool — it cannot make this mistake.
 - **Language drift**: tool results come back in English; on long conversations the model's reply sometimes drifts to English even when the user wrote in another language. In supervisor mode, the supervisor detects the user's language once and threads it through every agent; a verifier performs a deterministic Unicode-script check on the final answer.
 
 ### Reasoning modes
 
 Control the chatbot's reasoning pipeline with `@fluxbase:reasoning-mode`:
 
-| Value | Behavior |
-|---|---|
-| `supervisor` (default) | Multi-agent pipeline. Recommended for production. |
-| `react` | Legacy single-agent ReAct loop. Forces `think` tool before other tools. Lower cost, simpler. |
-| `strict` | ReAct with stricter enforcement. |
-| `none` | No reasoning tool. Direct tool calls only. |
+| Value                  | Behavior                                                                                     |
+| ---------------------- | -------------------------------------------------------------------------------------------- |
+| `supervisor` (default) | Multi-agent pipeline. Recommended for production.                                            |
+| `react`                | Legacy single-agent ReAct loop. Forces `think` tool before other tools. Lower cost, simpler. |
+| `strict`               | ReAct with stricter enforcement.                                                             |
+| `none`                 | No reasoning tool. Direct tool calls only.                                                   |
 
 ```typescript
 /**
@@ -989,11 +996,11 @@ Missing keys fall back to the chatbot's main `@fluxbase:model`. This is the most
 
 ### Cost expectations
 
-| Turn type | LLM calls |
-|---|---|
-| Chitchat ("hi", "thanks") | 2 (supervisor + chat) |
-| Single-agent investigative | 3-5 (supervisor + 1-3 SQL iterations + verifier) |
-| Multi-agent investigative | 5-7 (supervisor + 2 specialists + synthesizer + verifier) |
+| Turn type                  | LLM calls                                                 |
+| -------------------------- | --------------------------------------------------------- |
+| Chitchat ("hi", "thanks")  | 2 (supervisor + chat)                                     |
+| Single-agent investigative | 3-5 (supervisor + 1-3 SQL iterations + verifier)          |
+| Multi-agent investigative  | 5-7 (supervisor + 2 specialists + synthesizer + verifier) |
 
 First-token latency is higher than legacy `react` mode because the supervisor runs before any specialist streams. The trade-off is fewer hallucinated answers and consistent language matching.
 
@@ -1053,19 +1060,19 @@ Use the `@fluxbase:page-contexts` annotation with a JSON array:
  * @fluxbase:page-contexts [
  *   {
  *     "page": "orders",
- *     "agents": ["sql", "action"],
+ *     "agents": ["sql", "action", "chat"],
  *     "tables": ["orders", "order_items", "customers"],
  *     "suffix": "You are helping on the orders page. Focus on order-related queries."
  *   },
  *   {
  *     "page": "docs",
- *     "agents": ["kb"],
+ *     "agents": ["kb", "chat"],
  *     "kbs": ["product-docs", "faq"],
  *     "suffix": "You are helping on the documentation page. Use KB search."
  *   },
  *   {
  *     "page": "billing",
- *     "agents": ["sql"],
+ *     "agents": ["sql", "chat"],
  *     "tables": ["invoices", "payments"],
  *     "suffix": "Be precise about amounts and dates."
  *   }
@@ -1076,13 +1083,13 @@ export default `You are a helpful app assistant.`;
 
 **Fields:**
 
-| Field | Type | Description |
-|---|---|---|
-| `page` | string (required) | Page identifier; matches the client's `page_context` |
-| `agents` | string[] | Whitelist of specialist agents (`sql`, `kb`, `action`, `chat`) |
-| `tables` | string[] | Overrides `@fluxbase:allowed-tables` for SQL/Action agents on this page |
-| `kbs` | string[] | Overrides `@fluxbase:knowledge-base` for the KB agent on this page |
-| `suffix` | string | Appended to the active agent's prompt for this turn |
+| Field    | Type              | Description                                                                                                                     |
+| -------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `page`   | string (required) | Page identifier; matches the client's `page_context`                                                                            |
+| `agents` | string[]          | Whitelist of specialist agents (`sql`, `kb`, `action`, `chat`, `web`). Agents left out are removed from the route on this page. |
+| `tables` | string[]          | Overrides `@fluxbase:allowed-tables` for SQL/Action agents on this page                                                         |
+| `kbs`    | string[]          | Overrides `@fluxbase:knowledge-base` for the KB agent on this page                                                              |
+| `suffix` | string            | Added to the context of the supervisor and of every specialist that runs for this turn                                          |
 
 All fields except `page` are optional. Empty fields inherit from the chatbot's global config.
 
@@ -1119,7 +1126,17 @@ export function AppChat() {
 
 ### Fallback behavior
 
-If the client sends `page_context` that doesn't match any profile, OR omits `page_context` entirely, the chatbot uses its global config. No error visible to end users — graceful degradation.
+If the client sends `page_context` that doesn't match any profile, OR omits `page_context` entirely, the chatbot uses its global config. No error visible to end users — graceful degradation. There is no fallback to a profile named `default`: that profile only applies to a client that sends `page_context: "default"`. A page name without a profile therefore runs without any page `suffix`.
+
+### What happens when a page excludes an agent
+
+The supervisor is told which agents the page allows and normally routes within that list. When it asks for an agent the page leaves out anyway:
+
+- The agent is removed from the route, and the turn runs with the remaining agents.
+- If nothing remains, the turn goes to the first entry in the page's `agents` list. Make that entry the page's primary specialist.
+- The removed agents are listed in the plan's `dropped_from_route` field, which travels in the `agent_thought` event and is stored with the turn. A warning is logged as well.
+
+A page that leaves out `chat` has nowhere to send a greeting, so "hi" reaches the first-listed specialist. Keep `chat` in every profile, and `web` on pages where current information matters, or omit `agents` altogether.
 
 ### When to use one chatbot vs many
 
@@ -1143,16 +1160,16 @@ Every AI tool call is recorded for post-hoc debugging — so "the chatbot didn't
 
 SQL queries are logged to `ai.query_audit_log` (the pre-existing table). Non-SQL tool calls — `web_search`, `fetch_url`, `invoke_rpc`, `invoke_function`, and custom tools — are logged to the new `ai.tool_audit_log` table:
 
-| Column | Description |
-|--------|-------------|
-| `tool_name` | The tool invoked (e.g. `web_search`, `custom:wayli:search_feed_posts`) |
-| `tool_type` | Category: `web`, `rpc`, `function`, `custom` |
-| `arguments` | The raw tool-call argument JSON |
-| `success` / `error_message` | Outcome |
-| `result_summary` | Short human-readable result (e.g. `query="berlin events" → 3 results`) |
-| `result_meta` | Structured detail JSON (e.g. `{"results":3,"top_url":"..."}`) |
-| `agent` | Which specialist ran it (`web`, `action`, `react`, …) |
-| `duration_ms` | Execution time |
+| Column                      | Description                                                            |
+| --------------------------- | ---------------------------------------------------------------------- |
+| `tool_name`                 | The tool invoked (e.g. `web_search`, `custom:wayli:search_feed_posts`) |
+| `tool_type`                 | Category: `web`, `rpc`, `function`, `custom`                           |
+| `arguments`                 | The raw tool-call argument JSON                                        |
+| `success` / `error_message` | Outcome                                                                |
+| `result_summary`            | Short human-readable result (e.g. `query="berlin events" → 3 results`) |
+| `result_meta`               | Structured detail JSON (e.g. `{"results":3,"top_url":"..."}`)          |
+| `agent`                     | Which specialist ran it (`web`, `action`, `react`, …)                  |
+| `duration_ms`               | Execution time                                                         |
 
 ```sql
 -- "Did the chatbot search the web for this conversation?"
@@ -1164,7 +1181,7 @@ ORDER BY created_at;
 
 ### Supervisor metadata
 
-Supervisor-mode turns also persist their routing decision, per-agent outputs, and verification report to `ai.messages.metadata`. This is now surfaced through the user conversations API (`GET /api/v1/ai/conversations/:id`) on each assistant message's `metadata` field, so chat UIs can render a debug panel showing *why* the agent routed the way it did. Look for `metadata.supervisor_plan.route` (the chosen specialists) and `metadata.agent_outputs` (each specialist's final text).
+Supervisor-mode turns also persist their routing decision, per-agent outputs, and verification report to `ai.messages.metadata`. This is now surfaced through the user conversations API (`GET /api/v1/ai/conversations/:id`) on each assistant message's `metadata` field, so chat UIs can render a debug panel showing _why_ the agent routed the way it did. Look for `metadata.supervisor_plan.route` (the chosen specialists) and `metadata.agent_outputs` (each specialist's final text).
 
 ### Diagnosing "web search isn't firing"
 
@@ -1182,7 +1199,7 @@ This is the measurement layer that turns routing tuning from guesswork into a te
 go test ./internal/ai/ -run TestEvalRoutingCorpus_Deterministic -v
 ```
 
-The deterministic mode uses a fake provider returning each case's canned plan — it verifies the parser and page-profile filtering are correct (always-on, no API key needed). To verify a *real LLM* routes correctly from the message alone, add cases and run them against a live fluxbase with a configured provider.
+The deterministic mode uses a fake provider returning each case's canned plan — it verifies the parser and page-profile filtering are correct (always-on, no API key needed). To verify a _real LLM_ routes correctly from the message alone, add cases and run them against a live fluxbase with a configured provider.
 
 ## Next Steps
 

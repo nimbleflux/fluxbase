@@ -121,7 +121,7 @@ Structured query result, emitted when the chatbot ran SQL. Use this to render da
 
 ### `tool_result`
 
-Generic tool execution result, emitted for non-SQL MCP tools (`invoke_function`, `rpc_call`, etc.). SQL and `query_table` results use `query_result` instead.
+Generic tool execution result, emitted for non-SQL MCP tools (`invoke_function`, `invoke_rpc`, etc.). SQL and `query_table` results use `query_result` instead.
 
 ```typescript
 {
@@ -250,7 +250,9 @@ const chat = new FluxbaseAIChat({
   onDone: (usage, convId, extras) => {
     console.log(`Done. Tokens: ${usage?.total_tokens}`);
     if (extras?.daily_quota) {
-      console.log(`Remaining: ${extras.daily_quota.tokens.limit - extras.daily_quota.tokens.used} tokens today`);
+      console.log(
+        `Remaining: ${extras.daily_quota.tokens.limit - extras.daily_quota.tokens.used} tokens today`,
+      );
     }
   },
 
