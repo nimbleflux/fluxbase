@@ -1191,15 +1191,32 @@ Supervisor-mode turns also persist their routing decision, per-agent outputs, an
 
 ## Evaluation harness
 
-The `internal/ai/eval` package + `wayli_routing.eval.json` corpus form a regression guard for **supervisor routing**. Each case pins a (message, page context, expected route) tuple; the harness runs the supervisor against them and fails if a change breaks routing plumbing (page-context whitelisting, state flow, parser).
+The `internal/ai/eval` package and the corpora in `internal/ai/eval/testdata/` are the regression guard for **supervisor routing**. Each corpus carries the page profiles its cases run against and a list of cases: a message, a page, and the route expected there. A corpus that does not say which agents each page allows measures nothing, because the page decides what a route may contain.
 
-This is the measurement layer that turns routing tuning from guesswork into a tested decision: edit the corpus at `internal/ai/eval/testdata/*.eval.json`, then run:
+Two corpora ship, and they answer two different questions:
+
+- **`permissive_routing.eval.json`** lets every page use every agent. A case measures which specialist the supervisor picks for a message.
+- **`restrictive_routing.eval.json`** narrows the agents per page: its home page has no web search, and no page has small talk. A case measures what happens to a route that asks for an agent the page leaves out. The agent is removed from the route and listed in the plan's `dropped_from_route`.
+
+The deterministic mode runs in CI. A fake provider returns each case's canned plan, so it shows that the parser, the page-profile whitelist and the flow through state apply a plan correctly. It cannot show that the prompt makes a model choose well.
 
 ```bash
 go test ./internal/ai/ -run TestEvalRoutingCorpus_Deterministic -v
 ```
 
-The deterministic mode uses a fake provider returning each case's canned plan — it verifies the parser and page-profile filtering are correct (always-on, no API key needed). To verify a _real LLM_ routes correctly from the message alone, add cases and run them against a live fluxbase with a configured provider.
+The live mode sends each case to a real model and prints the pass rate per corpus. Run it before and after a prompt change to see what the change did. It is off by default, because it costs money.
+
+```bash
+FLUXBASE_EVAL_LIVE=1 \
+FLUXBASE_EVAL_PROVIDER=openai \        # openai | anthropic | ollama | azure
+FLUXBASE_EVAL_API_KEY=... \            # not needed for ollama
+FLUXBASE_EVAL_MODEL=gpt-4o-mini \      # required for ollama
+go test ./internal/ai/ -run TestEvalRoutingCorpus_Live -v
+```
+
+`FLUXBASE_EVAL_BASE_URL` sets the endpoint for Ollama and Azure, or an OpenAI-compatible API. The run passes whatever the pass rate is, so that it measures; set `FLUXBASE_EVAL_MIN_PASS` to a fraction such as `0.8` to turn it into a threshold. On the restrictive corpus a route that names an agent the page leaves out counts as a miss even though the page removes it: the model was told not to.
+
+To add a case, append it to the corpus that asks the question the case is about. Its `page_context` has to be one of the pages in that corpus's `page_profiles`.
 
 ## Next Steps
 

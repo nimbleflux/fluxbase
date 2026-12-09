@@ -1,0 +1,109 @@
+{
+  "_comment": "Routing intent. Every page allows every agent, so each case measures one thing: whether the supervisor picks the right specialist for the message. In deterministic mode the fake provider returns the case's 'deterministic_plan' and the harness checks that the parser and the state flow apply it unchanged. In live mode (FLUXBASE_EVAL_LIVE=1) a real model decides the route from the message. Add a case whenever a routing mistake is found.",
+  "page_profiles": [
+    { "page": "default", "agents": ["sql", "kb", "action", "chat", "web"] },
+    { "page": "plan", "agents": ["sql", "kb", "action", "chat", "web"] }
+  ],
+  "cases": [
+    {
+      "id": "web-events-this-weekend",
+      "message": "What events are happening in Berlin this weekend?",
+      "page_context": "plan",
+      "expected_route_includes": ["web"],
+      "expected_route_excludes": [],
+      "category": "web_search",
+      "notes": "Time-bound question about events → web.",
+      "deterministic_plan": "{\"user_language\":\"English\",\"route\":[\"web\"],\"requires_synthesis\":false,\"is_investigative\":false,\"min_tool_calls\":1}"
+    },
+    {
+      "id": "web-opening-hours-right-now",
+      "message": "Is the museum open right now?",
+      "page_context": "default",
+      "expected_route_includes": ["web"],
+      "expected_route_excludes": [],
+      "category": "web_search",
+      "notes": "Current state (\"right now\") → web.",
+      "deterministic_plan": "{\"user_language\":\"English\",\"route\":[\"web\"],\"requires_synthesis\":false,\"is_investigative\":false,\"min_tool_calls\":1}"
+    },
+    {
+      "id": "web-whats-new-this-year",
+      "message": "What's new in Tokyo this year?",
+      "page_context": "plan",
+      "expected_route_includes": ["web"],
+      "expected_route_excludes": [],
+      "category": "web_search",
+      "notes": "\"What's new\" plus a timeframe → web.",
+      "deterministic_plan": "{\"user_language\":\"English\",\"route\":[\"web\",\"action\"],\"requires_synthesis\":true,\"is_investigative\":false,\"min_tool_calls\":2}"
+    },
+    {
+      "id": "data-count",
+      "message": "How many orders did I place last month?",
+      "page_context": "default",
+      "expected_route_includes": ["sql"],
+      "expected_route_excludes": ["web"],
+      "category": "data",
+      "notes": "A count over stored rows → sql.",
+      "deterministic_plan": "{\"user_language\":\"English\",\"route\":[\"sql\"],\"requires_synthesis\":false,\"is_investigative\":true,\"min_tool_calls\":1}"
+    },
+    {
+      "id": "action-mutation",
+      "message": "Add a café called Firmware to my Lisbon wishlist",
+      "page_context": "default",
+      "expected_route_includes": ["action"],
+      "expected_route_excludes": ["web"],
+      "category": "action",
+      "notes": "The user asks to create something → action.",
+      "deterministic_plan": "{\"user_language\":\"English\",\"route\":[\"action\"],\"requires_synthesis\":false,\"is_investigative\":true,\"min_tool_calls\":1}"
+    },
+    {
+      "id": "conceptual-fact",
+      "message": "What is the Eiffel Tower?",
+      "page_context": "default",
+      "expected_route_includes": ["kb"],
+      "expected_route_excludes": ["web"],
+      "category": "conceptual",
+      "notes": "A \"what is\" question with no time-bound part → kb, not web.",
+      "deterministic_plan": "{\"user_language\":\"English\",\"route\":[\"kb\"],\"requires_synthesis\":false,\"is_investigative\":false,\"min_tool_calls\":1}"
+    },
+    {
+      "id": "greeting",
+      "message": "Hi there!",
+      "page_context": "default",
+      "expected_route_includes": ["chat"],
+      "expected_route_excludes": ["sql", "web"],
+      "category": "chitchat",
+      "notes": "A greeting → chat, and never a tool agent.",
+      "deterministic_plan": "{\"user_language\":\"English\",\"route\":[\"chat\"],\"requires_synthesis\":false,\"is_investigative\":false,\"min_tool_calls\":0}"
+    },
+    {
+      "id": "concept-plus-data",
+      "message": "Tell me about the Japanese restaurants I visited",
+      "page_context": "default",
+      "expected_route_includes": ["kb", "sql"],
+      "expected_route_excludes": [],
+      "category": "hybrid",
+      "notes": "Conceptual and stored data in one question → both kb and sql.",
+      "deterministic_plan": "{\"user_language\":\"English\",\"route\":[\"kb\",\"sql\"],\"requires_synthesis\":true,\"is_investigative\":true,\"min_tool_calls\":2}"
+    },
+    {
+      "id": "plan-suggestion",
+      "message": "Suggest some activities for my Berlin trip",
+      "page_context": "plan",
+      "expected_route_includes": ["action"],
+      "expected_route_excludes": [],
+      "category": "planning",
+      "notes": "A proposal the chatbot turns into stored items → action.",
+      "deterministic_plan": "{\"user_language\":\"English\",\"route\":[\"action\",\"web\"],\"requires_synthesis\":true,\"is_investigative\":false,\"min_tool_calls\":2}"
+    },
+    {
+      "id": "stored-versus-current",
+      "message": "Compare the museums I visited in Paris with what's open there this weekend",
+      "page_context": "plan",
+      "expected_route_includes": ["sql", "web"],
+      "expected_route_excludes": [],
+      "category": "hybrid",
+      "notes": "Stored history and current information in one question → sql and web.",
+      "deterministic_plan": "{\"user_language\":\"English\",\"route\":[\"sql\",\"web\"],\"requires_synthesis\":true,\"is_investigative\":true,\"min_tool_calls\":2}"
+    }
+  ]
+}
