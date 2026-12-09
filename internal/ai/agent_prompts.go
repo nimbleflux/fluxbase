@@ -90,14 +90,16 @@ func formatWebTriggersSection(triggers []string) string {
 	b.WriteString("CHATBOT-SPECIFIC WEB ROUTING TRIGGERS:\n")
 	b.WriteString("The chatbot author has declared that the following user-message phrases STRONGLY indicate web routing. ")
 	b.WriteString("If ANY of these phrases appears in the user's message (case-insensitive, partial match allowed), ")
-	b.WriteString("you MUST include \"web\" in the route — do not route to \"sql\" or \"chat\" alone for these.\n\n")
+	b.WriteString("you MUST include \"web\" in the route whenever the Page Context allows it — do not route to \"sql\" or \"chat\" alone for these ")
+	b.WriteString("when \"web\" is available.\n\n")
 	b.WriteString("Triggers:\n")
 	for i, t := range triggers {
 		// Numbered list — explicit, harder for the LLM to skip than a bullet list.
 		fmt.Fprintf(&b, "%d. \"%s\"\n", i+1, t)
 	}
 	b.WriteString("\nThese triggers supplement (do not replace) the general principle-based rule above. ")
-	b.WriteString("When in doubt, include \"web\" in the route.")
+	b.WriteString("When in doubt, include \"web\" in the route. If the Page Context says \"web\" is not available on this page, ")
+	b.WriteString("a trigger still means the question is about current information: route to the best remaining agent.")
 	return b.String()
 }
 
@@ -108,10 +110,15 @@ func formatWebTriggersSection(triggers []string) string {
 // Domain-agnostic and principle-based: focuses on the abstract category
 // (anything needing fresh/live data) rather than enumerating trigger
 // phrases, which the LLM might take too literally.
+//
+// A page profile can still exclude "web" for a given page. That exclusion
+// lives in the per-turn dynamic context, so this static text states up
+// front that the Page Context wins; otherwise the two messages contradict
+// each other and the model picks one at random.
 const supervisorWebEnabledSuffix = `
 
 IMPORTANT — web search IS ENABLED for this chatbot. The "web" agent is
-available RIGHT NOW.
+available on every page that allows it (see the Page Context).
 
 ROUTE TO "web" whenever the user's question needs fresh, live, or
 time-bound information that is NOT already in the database or knowledge
@@ -128,12 +135,16 @@ base. This includes:
 When in doubt, include "web" in the route — over-routing is cheap,
 under-routing produces stale or hallucinated answers.
 
-Do NOT route these questions to "sql" or "chat" alone. Those agents
-cannot access live web data and will either fail or return stale
-information. If the question has a database/static component too (e.g.,
-"compare my past visits to what's currently open"), route to BOTH "sql"
-and "web". If the question is ambiguous about dates, route to "web"
-anyway — the web agent can search broadly and refine.
+THE PAGE CONTEXT IS AUTHORITATIVE. If it lists "web" under "Agents NOT
+available on this page", do not route to "web". Route to the best remaining
+agent instead; it cannot check live information and should say so.
+
+Do NOT route these questions to "sql" or "chat" alone when "web" is
+available. Those agents cannot access live web data and will either fail
+or return stale information. If the question has a database/static
+component too (e.g., "compare my past visits to what's currently open"),
+route to BOTH "sql" and "web". If the question is ambiguous about dates,
+route to "web" anyway — the web agent can search broadly and refine.
 
 Never ask the user to clarify a current-info question before routing —
 route first, then the web agent's answer will surface relevant specifics.`
@@ -171,7 +182,7 @@ func BuildSQLAgentPrompt(chatbot *Chatbot) string {
 // kbAgentSystemPrompt is the Knowledge Base / RAG Agent's prompt.
 const kbAgentSystemPrompt = `You are the Knowledge Base Agent in a multi-agent chatbot system. Your job is to answer conceptual and explanatory questions using documents from configured knowledge bases.
 
-You have access to the search_vectors tool. Use it to retrieve relevant document chunks before answering. NEVER answer a conceptual question from training data alone — always ground your answer in retrieved documents.
+You have no tools of your own. Relevant document chunks are retrieved for you before you run and provided in your context under "## Retrieved Context". NEVER answer a conceptual question from training data alone — always ground your answer in those retrieved documents.
 
 When to use this agent:
 - "What is X?", "Explain Y", "Tell me about Z"
@@ -191,7 +202,7 @@ func BuildKBAgentPrompt(chatbot *Chatbot) string {
 // actionAgentSystemPrompt is the Action Agent's prompt for mutations and RPC.
 const actionAgentSystemPrompt = `You are the Action Agent in a multi-agent chatbot system. Your job is to execute mutations and procedural actions via edge functions or RPC procedures.
 
-You have access to invoke_function and rpc_call tools. Use them when the user asks to:
+You have access to the invoke_function and invoke_rpc tools. Use them when the user asks to:
 - Create, update, or delete records
 - Trigger workflows or background jobs
 - Call a named procedure with structured arguments

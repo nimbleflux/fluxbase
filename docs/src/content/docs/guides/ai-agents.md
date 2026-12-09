@@ -13,7 +13,7 @@ This is the recommended mode for production chatbots. It costs slightly more tok
 
 A single-agent loop (the legacy `react` mode) gives the model all tools and a long prompt, then lets it decide what to do. That works, but it has two well-known failure modes:
 
-1. **Wrong tool selection.** The model answers from memory instead of running SQL, or uses the knowledge-base tool for a data question. A supervisor that *only sees SQL tools* on the SQL Agent cannot make this mistake.
+1. **Wrong tool selection.** The model answers from memory instead of running SQL, or uses the knowledge-base tool for a data question. A supervisor that _only sees SQL tools_ on the SQL Agent cannot make this mistake.
 2. **Language drift.** Tool results come back in English (column names, summaries). On long conversations the model's final answer sometimes drifts to English even when the user wrote in another language.
 
 The supervisor pattern addresses both by **routing at the architecture level**: each specialist agent has a small focused prompt and a constrained tool set, the supervisor detects the user's language once and threads it through every downstream agent, and a verifier performs a deterministic Unicode-script check on the final answer before it ships.
@@ -26,14 +26,16 @@ graph TD
     S -->|route + plan| R[Router]
 
     R --> SQL[SQL Agent<br/>execute_sql]
-    R --> KB[KB Agent<br/>search_vectors]
-    R --> ACT[Action Agent<br/>invoke_function, rpc_call]
+    R --> KB[KB Agent<br/>no tools, chunks retrieved first]
+    R --> ACT[Action Agent<br/>invoke_function, invoke_rpc]
     R --> CHAT[Chat Agent<br/>no tools]
+    R --> WEB[Web Agent<br/>web_search, fetch_url]
 
     SQL --> SYNTH
     KB --> SYNTH
     ACT --> SYNTH
     CHAT --> SYNTH
+    WEB --> SYNTH
 
     SYNTH[Synthesizer<br/>merges multi-agent output] --> VERifier
     VERifier[Verifier<br/>language + grounding check] --> OUT[Final answer]
@@ -43,17 +45,25 @@ Each box is a **node** in a graph executor. The supervisor runs first, decides w
 
 ## The seven agents
 
-| Agent | Role | Tools | Default model tier |
-|---|---|---|---|
-| **Supervisor** | Reads the user's message, decides which specialists to invoke, detects language | None | Cheap |
-| **SQL Agent** | Investigates factual data questions by running SQL queries | `execute_sql` | Strong |
-| **KB Agent** | Answers conceptual questions from knowledge bases | `search_vectors` | Strong |
-| **Action Agent** | Executes mutations, edge functions, and RPC procedures | `invoke_function`, `rpc_call`, etc. | Strong |
-| **Chat Agent** | Handles greetings, chitchat, follow-ups | None | Cheap |
-| **Synthesizer** | Merges multi-agent outputs into one coherent answer in the user's language | None | Medium |
-| **Verifier** | Rule-based language check + optional LLM grounding check | None | Cheap |
+| Agent            | Role                                                                            | Tools                                                           | Default model tier |
+| ---------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------- | ------------------ |
+| **Supervisor**   | Reads the user's message, decides which specialists to invoke, detects language | None                                                            | Cheap              |
+| **SQL Agent**    | Investigates factual data questions by running SQL queries                      | `execute_sql`                                                   | Strong             |
+| **KB Agent**     | Answers conceptual questions from knowledge bases                               | None. Relevant chunks are retrieved before it runs.             | Strong             |
+| **Action Agent** | Executes mutations, edge functions, and RPC procedures                          | `invoke_function`, `invoke_rpc`, `submit_job`, `get_job_status` | Strong             |
+| **Chat Agent**   | Handles greetings, chitchat, follow-ups                                         | None                                                            | Cheap              |
+| **Synthesizer**  | Merges multi-agent outputs into one coherent answer in the user's language      | None                                                            | Medium             |
+| **Verifier**     | Rule-based language check + optional LLM grounding check                        | None                                                            | Cheap              |
 
-Specialist prompts are small (~100 lines each) and focused. The SQL Agent's prompt *only* knows about SQL — it cannot see the KB or action tools. This makes wrong-tool selection structurally impossible.
+An eighth specialist, the **Web Agent** (`web_search`, `fetch_url`), joins the router only when the chatbot has `@fluxbase:web-search enabled` and a web search integration is configured. See [Tool Integrations](/guides/ai-integrations/).
+
+Specialist prompts are small (~100 lines each) and focused. The SQL Agent's prompt _only_ knows about SQL — it cannot see the KB or action tools. This makes wrong-tool selection structurally impossible.
+
+## Page profiles and routing
+
+A chatbot can restrict the agents a page allows with `@fluxbase:page-contexts` (see [Page-aware chatbots](/guides/ai-chatbots/#page-aware-chatbots)). The per-turn context tells the supervisor which agents are available on the current page and which are not, and it routes within that list. The static routing prompt treats that context as authoritative, including for web search: a page that leaves out `web` never routes to it, even when the chatbot has `@fluxbase:web-search enabled` and declares triggers for it.
+
+When the supervisor asks for an agent the page excludes anyway, that agent is removed from the route and listed in the plan's `dropped_from_route` field. If the route is then empty, the turn goes to the first agent in the page's `agents` list. A turn that lands on `chat` this way is not treated as investigative, so its reply is not sent to the grounding check.
 
 ## Per-agent model overrides
 
@@ -84,11 +94,11 @@ The verifier does **not** block the response permanently. It runs once, reports 
 
 ## Cost and latency
 
-| Turn type | LLM calls | Notes |
-|---|---|---|
-| Chitchat ("hi", "thanks") | 2 (supervisor + chat) | Cheap model on chat |
-| Single-agent investigative | 3-5 (supervisor + 1-3 SQL iterations + verifier) | SQL Agent runs an internal tool loop |
-| Multi-agent investigative | 5-7 (supervisor + 2 specialists + synthesizer + verifier) | Synthesizer skipped on single-agent routes |
+| Turn type                  | LLM calls                                                 | Notes                                      |
+| -------------------------- | --------------------------------------------------------- | ------------------------------------------ |
+| Chitchat ("hi", "thanks")  | 2 (supervisor + chat)                                     | Cheap model on chat                        |
+| Single-agent investigative | 3-5 (supervisor + 1-3 SQL iterations + verifier)          | SQL Agent runs an internal tool loop       |
+| Multi-agent investigative  | 5-7 (supervisor + 2 specialists + synthesizer + verifier) | Synthesizer skipped on single-agent routes |
 
 Supervisor mode does not stream tokens: after the specialists and (when routed) the synthesizer/verifier finish, the full answer is emitted as **one** `content` event — perceived latency is therefore higher than legacy `react` mode, which streams as it goes. The trade-off is fewer hallucinated answers and consistent language matching. If the supervisor hits an internal error mid-turn, the chat falls back to the ReAct loop and first emits a `progress` event with step `fallback` so clients can render the mode switch.
 

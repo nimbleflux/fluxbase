@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/rs/zerolog/log"
 )
 
 // SupervisorPlan is the structured output contract returned by the
@@ -16,6 +18,12 @@ type SupervisorPlan struct {
 	RequiresSynthesis bool     `json:"requires_synthesis"`
 	IsInvestigative   bool     `json:"is_investigative"`
 	MinToolCalls      int      `json:"min_tool_calls"`
+
+	// Dropped lists the agents the supervisor asked for that the page
+	// profile excluded. It is not part of the model's output; the supervisor
+	// fills it in so the substitution is visible in the plan event and in
+	// the turn's stored metadata instead of being silent.
+	Dropped []string `json:"dropped_from_route,omitempty"`
 }
 
 // investigativeKeywords is the regex-free pre-pass used to bias the
@@ -136,21 +144,15 @@ func (a *SupervisorAgent) Run(ctx context.Context, state *State) error {
 
 	// Apply page-profile whitelist: filter out agents the page doesn't allow.
 	if profile := state.PageProfile(); profile != nil && len(profile.Agents) > 0 {
-		filtered := make([]string, 0, len(plan.Route))
-		for _, r := range plan.Route {
-			if profile.HasAgent(r) {
-				filtered = append(filtered, r)
-			}
+		plan.applyPageWhitelist(profile)
+		if len(plan.Dropped) > 0 {
+			log.Warn().
+				Str("chatbot", chatbot.Name).
+				Str("page", profile.Page).
+				Strs("dropped", plan.Dropped).
+				Strs("route", plan.Route).
+				Msg("Supervisor route restricted by page profile; review the profile's agents list")
 		}
-		// If filtering removed everything (LLM routed to disallowed agents),
-		// fall back to the first allowed agent for this page instead of
-		// hardcoded "chat". This ensures the fallback agent has the tools
-		// and instructions appropriate for the page (e.g., "action" for
-		// plan-mode pages where chat agent would ignore JSON output rules).
-		if len(filtered) == 0 {
-			filtered = []string{profile.Agents[0]}
-		}
-		plan.Route = filtered
 	}
 
 	// Empty route is treated as a chat fallback.
@@ -177,6 +179,34 @@ func (a *SupervisorAgent) Run(ctx context.Context, state *State) error {
 	state.Set(SupervisorPlanKey, plan)
 	state.SetUserLanguage(plan.UserLanguage)
 	return nil
+}
+
+// applyPageWhitelist removes the agents the page doesn't allow and records
+// them in Dropped.
+//
+// When nothing survives, the route goes to the page's fallback agent (see
+// PageProfile.FallbackAgent). If that is "chat", the turn has no tools
+// behind it, so it stops counting as investigative; otherwise the grounding
+// verifier would judge a tool-less reply against tool results that don't
+// exist.
+func (p *SupervisorPlan) applyPageWhitelist(profile *PageProfile) {
+	kept := make([]string, 0, len(p.Route))
+	p.Dropped = nil
+	for _, r := range p.Route {
+		if profile.HasAgent(r) {
+			kept = append(kept, r)
+			continue
+		}
+		p.Dropped = append(p.Dropped, r)
+	}
+	if len(kept) == 0 {
+		kept = []string{profile.FallbackAgent()}
+		if kept[0] == "chat" {
+			p.IsInvestigative = false
+			p.MinToolCalls = 0
+		}
+	}
+	p.Route = kept
 }
 
 // SupervisorPlanKey is the state key under which the parsed SupervisorPlan

@@ -118,6 +118,18 @@ func (p *PageProfile) HasAgent(name string) bool {
 	return false
 }
 
+// FallbackAgent is the agent a route falls back to when the page excludes
+// every agent the supervisor asked for: the first agent the page lists.
+// The first entry is the page's primary specialist, so it has the tools and
+// the instructions appropriate for the page (e.g. "action" on a page whose
+// output rules the chat agent would ignore). "chat" when the page lists none.
+func (p *PageProfile) FallbackAgent() string {
+	if len(p.Agents) > 0 {
+		return p.Agents[0]
+	}
+	return "chat"
+}
+
 // ResolvedTables returns the tables this profile restricts queries to, or
 // falls back to the provided global defaults when the profile doesn't
 // override tables.
