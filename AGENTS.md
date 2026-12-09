@@ -219,6 +219,7 @@ Server initialization uses a module-based dependency injection system:
 - `internal/ai/agent_prompts.go` - Per-agent static system prompts (focused ~100 lines each), plus `SpecialistSystemMessages`: the static prompt, then the chatbot's own `export default` prompt (opt out with `@fluxbase:supervisor-domain-prompt false`), then the per-turn dynamic context.
 - `internal/ai/page_context.go` - `PageProfile` + `PageProfiles` map + `@fluxbase:page-contexts` JSON parser. Level-2 page-aware chatbot overrides.
 - `internal/ai/integrations/` - Non-LLM tool integrations (web search via Tavily, URL fetch). Storage with auto-encryption of api_key (AES-256-GCM), env/YAML config parity via synthetic `FROM_CONFIG` row, REST API + admin UI + test-connection endpoint.
+- `internal/ai/eval/` + `internal/ai/eval_test.go` - Supervisor routing eval. Each corpus in `eval/testdata/` carries its `page_profiles` and cases; deterministic mode (fake provider, CI) checks the parser, page-profile whitelist and `Dropped`; live mode (`FLUXBASE_EVAL_LIVE=1`) sends cases to a real model and prints the pass rate.
 - Reasoning modes: `"supervisor"` (default for new + existing chatbots via `PopulateDerivedFields`), `"react"`, `"strict"`, `"none"`. Pin via `@fluxbase:reasoning-mode` annotation.
 
 **Multi-Tenancy:**

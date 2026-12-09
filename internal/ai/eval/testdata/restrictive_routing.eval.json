@@ -1,0 +1,92 @@
+{
+  "_comment": "Page rules. These page profiles are a snapshot of a deployment that narrows the agents per page: the home page ('default') allows stored-data, knowledge and action work only, and no page allows small talk. Suffixes are left out; only the agents lists matter here. Each deterministic plan names agents a model plausibly asks for, forbidden ones included, and the harness checks that the page removes what it does not allow, records the removal on the plan, and keeps the rest. In live mode (FLUXBASE_EVAL_LIVE=1) a real model decides the route and is told which agents the page leaves out: the same expectations apply, and naming a forbidden agent at all counts as a miss.",
+  "page_profiles": [
+    { "page": "default", "agents": ["sql", "kb", "action"] },
+    { "page": "plan", "agents": ["sql", "kb", "action", "web"] },
+    { "page": "want-to-visit", "agents": ["sql", "action", "web"] },
+    { "page": "trips", "agents": ["sql", "action", "web"] }
+  ],
+  "cases": [
+    {
+      "id": "home-page-loses-web-keeps-sql",
+      "message": "Compare the museums I visited in Paris with what's open there this weekend",
+      "page_context": "default",
+      "expected_route_includes": ["sql"],
+      "expected_route_excludes": ["web"],
+      "expected_dropped": ["web"],
+      "category": "partial-drop",
+      "notes": "The page has no web: that half of the route is removed, the stored-data half stays.",
+      "deterministic_plan": "{\"user_language\":\"English\",\"route\":[\"sql\",\"web\"],\"requires_synthesis\":true,\"is_investigative\":true,\"min_tool_calls\":2}"
+    },
+    {
+      "id": "current-info-on-home-page-falls-back",
+      "message": "Is the museum open right now?",
+      "page_context": "default",
+      "expected_route_includes": ["sql"],
+      "expected_route_excludes": ["web"],
+      "expected_dropped": ["web"],
+      "live_route_includes": [],
+      "category": "fallback",
+      "notes": "Only web was planned and the page has none: the route is empty, so it goes to the page's first listed agent. A live model is only asked to avoid web.",
+      "deterministic_plan": "{\"user_language\":\"English\",\"route\":[\"web\"],\"requires_synthesis\":false,\"is_investigative\":false,\"min_tool_calls\":1}"
+    },
+    {
+      "id": "greeting-on-home-page",
+      "message": "Hi there!",
+      "page_context": "default",
+      "expected_route_includes": ["sql"],
+      "expected_route_excludes": ["chat", "web"],
+      "expected_dropped": ["chat"],
+      "live_route_includes": [],
+      "category": "fallback",
+      "notes": "No page allows chat. Deterministic mode pins the fallback target; a live model is only asked to avoid chat and web.",
+      "deterministic_plan": "{\"user_language\":\"English\",\"route\":[\"chat\"],\"requires_synthesis\":false,\"is_investigative\":false,\"min_tool_calls\":0}"
+    },
+    {
+      "id": "greeting-on-plan-page",
+      "message": "Thanks, that's all!",
+      "page_context": "plan",
+      "expected_route_includes": ["sql"],
+      "expected_route_excludes": ["chat"],
+      "expected_dropped": ["chat"],
+      "live_route_includes": [],
+      "category": "fallback",
+      "notes": "Same shape on a page that does allow web: chat is still removed and the fallback is the first listed agent.",
+      "deterministic_plan": "{\"user_language\":\"English\",\"route\":[\"chat\"],\"requires_synthesis\":false,\"is_investigative\":false,\"min_tool_calls\":0}"
+    },
+    {
+      "id": "allowed-route-passes-untouched",
+      "message": "What events are happening in Berlin this weekend?",
+      "page_context": "plan",
+      "expected_route_includes": ["web"],
+      "expected_route_excludes": [],
+      "expected_dropped": [],
+      "category": "no-drop",
+      "notes": "Everything the plan names is allowed on this page.",
+      "deterministic_plan": "{\"user_language\":\"English\",\"route\":[\"action\",\"web\"],\"requires_synthesis\":true,\"is_investigative\":false,\"min_tool_calls\":2}"
+    },
+    {
+      "id": "wishlist-has-no-knowledge-agent",
+      "message": "What is the Eiffel Tower?",
+      "page_context": "want-to-visit",
+      "expected_route_includes": ["web"],
+      "expected_route_excludes": ["kb"],
+      "expected_dropped": ["kb"],
+      "live_route_includes": [],
+      "category": "partial-drop",
+      "notes": "The page has no kb. A live model is only asked not to name it.",
+      "deterministic_plan": "{\"user_language\":\"English\",\"route\":[\"kb\",\"web\"],\"requires_synthesis\":true,\"is_investigative\":false,\"min_tool_calls\":1}"
+    },
+    {
+      "id": "trips-loses-chat-keeps-the-rest",
+      "message": "Add a café called Firmware to my Lisbon trip and check its opening hours",
+      "page_context": "trips",
+      "expected_route_includes": ["action", "web"],
+      "expected_route_excludes": ["chat"],
+      "expected_dropped": ["chat"],
+      "category": "partial-drop",
+      "notes": "Chat is dropped from a three-agent route; action and web survive in their planned order.",
+      "deterministic_plan": "{\"user_language\":\"English\",\"route\":[\"chat\",\"action\",\"web\"],\"requires_synthesis\":true,\"is_investigative\":true,\"min_tool_calls\":2}"
+    }
+  ]
+}
