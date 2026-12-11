@@ -162,7 +162,7 @@ func (h *ChatHandler) handleMessage(ctx context.Context, chatCtx *ChatContext, m
 	provider, err := h.getProvider(ctx, chatbot)
 	if err != nil {
 		log.Error().Err(err).Msg("Failed to get provider")
-		h.sendError(chatCtx, msg.ConversationID, "PROVIDER_ERROR", "AI provider not available")
+		h.sendErrorWithDetail(chatCtx, msg.ConversationID, "PROVIDER_ERROR", "AI provider not available", err)
 		return
 	}
 
@@ -403,7 +403,7 @@ func (h *ChatHandler) handleMessage(ctx context.Context, chatCtx *ChatContext, m
 			if h.metrics != nil {
 				h.metrics.RecordAIProviderRequest(providerName, "error", time.Since(providerStart))
 			}
-			h.sendError(chatCtx, msg.ConversationID, "STREAM_ERROR", "Error generating response")
+			h.sendErrorWithDetail(chatCtx, msg.ConversationID, "STREAM_ERROR", "Error generating response", err)
 
 			if h.metrics != nil {
 				h.metrics.RecordAIChatRequest(chatbot.Name, "error", time.Since(start))

@@ -3571,6 +3571,8 @@ export interface AIChatServerMessage {
   page_context?: string;
   error?: string;
   code?: string;
+  /** Underlying cause of an error. The server sends it to instance admins only. */
+  detail?: string;
 }
 
 /**
