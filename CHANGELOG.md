@@ -7,6 +7,61 @@ This file is generated from the conventional-commit history by
 [git-cliff](https://github.com/orhun/git-cliff) at release time — do not
 hand-edit release sections. See RELEASING.md for the release process.
 
+## v2026.12.3 (2026-12-11)
+
+
+### Bug fixes
+
+
+- **rpc:** Reap executions orphaned by a server restart at boot @bartcode
+
+- **ci:** Keep the hand-written API reference in the link check @bartcode
+
+- **rpc:** Type the reaper's grace window so the boot-time reap runs @bartcode
+
+- **ai:** Apply the GPT-6 reasoning-effort default only on OpenAI's own API @bartcode
+
+- **ai:** Report a refused reasoning effort @bartcode
+
+- **ai:** Let any non-masked provider config key be cleared @bartcode
+
+- **ai:** Describe the GPT-6 reasoning-effort default consistently @bartcode
+
+- **admin:** Do not send a reasoning effort for providers that ignore it @bartcode
+
+- **admin:** Show the provider's error detail in the chatbot test dialog @bartcode
+
+- **ci:** Exclude the Azure portal from the link check @bartcode
+
+- **ci:** Do not fail the link check on a 403 @bartcode
+
+- **release:** Make set-version.sh work with BSD sed @bartcode
+
+
+### CI
+
+
+- **release:** Wait for the pre-release check before publishing @bartcode
+
+
+### Documentation
+
+
+- Record what a restart does to running executions @bartcode
+
+
+### Features
+
+
+- **ai:** Default reasoning effort to none for tool requests on GPT-6 and later @bartcode
+
+
+### Miscellaneous
+
+
+- Update version to 2026.12.2 in deployment files @github-actions[bot]
+
+
 ## v2026.12.2 (2026-12-11)
 
 
