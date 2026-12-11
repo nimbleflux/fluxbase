@@ -168,6 +168,8 @@ console.log("Final result:", final.result);
 
 > **Note:** Even with `@fluxbase:disable-execution-logs` enabled, async executions will still create execution records so that `getStatus()` works. The flag only disables the verbose step-by-step log messages.
 
+> **Note:** Executions run inside the server process. When the server restarts, executions that were still pending or running are marked `failed` with an `Interrupted: …` error at startup, so a poller sees an outcome on its next poll instead of waiting forever. With more than one replica, an execution that has run for over 60 seconds can be marked failed when another replica starts.
+
 ### Scheduled Execution (Cron)
 
 Add a `@fluxbase:schedule` annotation with a standard cron expression and the procedure runs automatically on that schedule. Scheduled procedures are registered with the RPC scheduler when synced and re-registered on server restart.
