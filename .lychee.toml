@@ -62,6 +62,11 @@ accept = [
   302,
   307,
   308,
+  # Forbidden. Bot protection on third-party sites answers the checker with
+  # this from CI runners, and which site does it changes from run to run: the
+  # Azure portal in one run, Buy Me a Coffee in the next. A broken link is a
+  # 404 or 410 and still fails.
+  403,
   429,  # Too Many Requests (GitHub rate limiting)
 ]
 
