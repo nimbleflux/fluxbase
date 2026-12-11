@@ -662,3 +662,67 @@ func TestOpenAIProvider_ChatStream_ReasoningEffortRetry(t *testing.T) {
 	require.Len(t, bodies, 2)
 	assert.Contains(t, bodies[1], `"reasoning_effort":"none"`)
 }
+
+// A retry the model refuses as well must not read like a first attempt, on
+// either path of either provider.
+func TestProvider_ReasoningEffortRetry_RefusedTwice(t *testing.T) {
+	refusesAlways := func(bodies *[]string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			*bodies = append(*bodies, string(body))
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(reasoningEffortRefusal))
+		}))
+	}
+	openAI := func(baseURL string) Provider {
+		return &openAIProvider{
+			config:     OpenAIConfig{APIKey: "k", Model: "gpt-6.2-sol", BaseURL: baseURL, ReasoningEffort: "high"},
+			httpClient: &http.Client{},
+		}
+	}
+	azure := func(baseURL string) Provider {
+		return &azureProvider{
+			config: AzureConfig{
+				APIKey:          "k",
+				Endpoint:        baseURL,
+				DeploymentName:  "gpt-6.2-sol",
+				APIVersion:      "2024-10-21",
+				ReasoningEffort: "high",
+			},
+			httpClient: &http.Client{},
+		}
+	}
+	chat := func(ctx context.Context, p Provider, req *ChatRequest) error {
+		_, err := p.Chat(ctx, req)
+		return err
+	}
+	chatStream := func(ctx context.Context, p Provider, req *ChatRequest) error {
+		return p.ChatStream(ctx, req, func(StreamEvent) error { return nil })
+	}
+	cases := []struct {
+		name     string
+		provider func(baseURL string) Provider
+		call     func(ctx context.Context, p Provider, req *ChatRequest) error
+	}{
+		{"OpenAI Chat", openAI, chat},
+		{"OpenAI ChatStream", openAI, chatStream},
+		{"Azure Chat", azure, chat},
+		{"Azure ChatStream", azure, chatStream},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var bodies []string
+			server := refusesAlways(&bodies)
+			defer server.Close()
+
+			err := tc.call(context.Background(), tc.provider(server.URL), &ChatRequest{
+				Messages: []Message{{Role: RoleUser, Content: "Hi"}},
+				Tools:    reasoningEffortTools(),
+			})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "after retry with reasoning_effort=none")
+			require.Len(t, bodies, 2)
+			assert.Contains(t, bodies[1], `"reasoning_effort":"none"`)
+		})
+	}
+}

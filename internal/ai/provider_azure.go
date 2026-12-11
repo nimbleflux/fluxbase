@@ -99,8 +99,11 @@ func (p *azureProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatRespon
 
 	// Same self-healing retry as the OpenAI provider: a model that reasons
 	// by default refuses function tools unless reasoning_effort is "none".
+	retried := false
 	if reasoningEffortRetryEligible(azureReq.ReasoningEffort, len(azureReq.Tools) > 0, status, respBody) {
+		logReasoningEffortRetry(p.config.DeploymentName, azureReq.ReasoningEffort)
 		azureReq.ReasoningEffort = "none"
+		retried = true
 		retryResp, retryErr := p.postAzureChatCompletions(ctx, &azureReq)
 		if retryErr != nil {
 			return nil, retryErr
@@ -111,6 +114,10 @@ func (p *azureProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatRespon
 			return nil, fmt.Errorf("failed to read response: %w", retryErr)
 		}
 		status, respBody = retryResp.StatusCode, retryBody
+	}
+	// A retry that was refused as well must not read like a first attempt.
+	if retried && status != http.StatusOK {
+		return nil, fmt.Errorf("azure returned status %d after retry with reasoning_effort=none: %s", status, string(respBody))
 	}
 
 	// Parse response (same format as OpenAI)
@@ -154,6 +161,7 @@ func (p *azureProvider) ChatStream(ctx context.Context, req *ChatRequest, callba
 			return fmt.Errorf("azure returned status %d: %s", resp.StatusCode, string(respBody))
 		}
 		// Same self-healing retry as the OpenAI provider; stream the retry.
+		logReasoningEffortRetry(p.config.DeploymentName, azureReq.ReasoningEffort)
 		azureReq.ReasoningEffort = "none"
 		retryResp, retryErr := p.postAzureChatCompletions(ctx, &azureReq)
 		if retryErr != nil {

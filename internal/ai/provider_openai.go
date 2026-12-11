@@ -210,8 +210,11 @@ func (p *openAIProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatRespo
 	// defaults unset configs to none for GPT-6 and later; this retry also
 	// covers an explicit effort the model rejects, and models the generation
 	// heuristic does not know. One attempt; structured-error match only.
+	retried := false
 	if reasoningEffortRetryEligible(openaiReq.ReasoningEffort, len(openaiReq.Tools) > 0, status, respBody) {
+		logReasoningEffortRetry(openaiReq.Model, openaiReq.ReasoningEffort)
 		openaiReq.ReasoningEffort = "none"
+		retried = true
 		retryResp, retryErr := p.postChatCompletions(ctx, &openaiReq)
 		if retryErr != nil {
 			return nil, retryErr
@@ -222,6 +225,10 @@ func (p *openAIProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatRespo
 			return nil, fmt.Errorf("failed to read response: %w", retryErr)
 		}
 		status, respBody = retryResp.StatusCode, retryBody
+	}
+	// A retry that was refused as well must not read like a first attempt.
+	if retried && status != http.StatusOK {
+		return nil, fmt.Errorf("openai returned status %d after retry with reasoning_effort=none: %s", status, string(respBody))
 	}
 
 	// Parse response
@@ -267,6 +274,7 @@ func (p *openAIProvider) ChatStream(ctx context.Context, req *ChatRequest, callb
 		// The model refuses function tools with the reasoning_effort we
 		// sent; its own error says "none" fixes it. Retry once and stream
 		// the retried response.
+		logReasoningEffortRetry(openaiReq.Model, openaiReq.ReasoningEffort)
 		openaiReq.ReasoningEffort = "none"
 		retryResp, retryErr := p.postChatCompletions(ctx, &openaiReq)
 		if retryErr != nil {
@@ -328,6 +336,16 @@ func reasoningEffortRetryEligible(effort string, hasTools bool, status int, body
 		return false
 	}
 	return parsed.Error.Type == "invalid_request_error" && parsed.Error.Param == "reasoning_effort"
+}
+
+// logReasoningEffortRetry records that a configured reasoning effort was not
+// used: the model refused it for function tools, and the request is sent once
+// more with "none".
+func logReasoningEffortRetry(model, effort string) {
+	log.Warn().
+		Str("model", model).
+		Str("reasoning_effort", effort).
+		Msg("Model refused function tools with this reasoning_effort; retrying once with none")
 }
 
 // buildRequest converts our ChatRequest to OpenAI format
