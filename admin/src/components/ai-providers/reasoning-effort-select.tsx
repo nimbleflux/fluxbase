@@ -38,7 +38,7 @@ export function ReasoningEffortSelect({
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          <SelectItem value={DEFAULT}>Provider default (not sent)</SelectItem>
+          <SelectItem value={DEFAULT}>Provider default</SelectItem>
           {EFFORTS.map((effort) => (
             <SelectItem key={effort} value={effort}>
               {effort}
@@ -47,10 +47,11 @@ export function ReasoningEffortSelect({
         </SelectContent>
       </Select>
       <p className='text-muted-foreground text-xs'>
-        Sent as reasoning_effort. Models that reason by default (OpenAI&apos;s
-        GPT-5.6 and GPT-6) refuse function calls on Chat Completions unless this
-        is &quot;none&quot;. GPT-6.2 models reject &quot;none&quot; and need the
-        Responses API for tool calls.
+        Sent as reasoning_effort. GPT-6 and later models that call tools default
+        to &quot;none&quot; while this is unset, unless the provider uses a
+        custom base URL, because they refuse function calls while they reason.
+        GPT-6.2 models reject &quot;none&quot; and need the Responses API for
+        tool calls.
       </p>
     </div>
   )

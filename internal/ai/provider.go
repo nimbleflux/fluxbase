@@ -184,8 +184,9 @@ type OpenAIConfig struct {
 	OrganizationID string `json:"organization_id,omitempty"`
 	BaseURL        string `json:"base_url,omitempty"` // For API-compatible services
 	// ReasoningEffort is sent as reasoning_effort when set. Empty leaves the
-	// choice to the provider. OpenAI's reasoning models from GPT-5.6 on call
-	// functions on Chat Completions only when this is "none".
+	// choice to the provider, except that GPT-6 and later models calling
+	// functions on OpenAI's own API default to "none"; see
+	// openAIProvider.buildRequest.
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
