@@ -1004,7 +1004,9 @@ jobs:
           # ./internal/database (the package itself, not its subpackages: the
           # bootstrap tests reset schemas the other packages share) holds the
           # pool's regression test for handing out a closed connection.
-          go test -v -race -timeout=25m ./internal/middleware/... ./internal/api/... ./internal/ai/... ./internal/database
+          # ./internal/rpc holds the DB-backed regression test for the
+          # boot-time reap of interrupted executions.
+          go test -v -race -timeout=25m ./internal/middleware/... ./internal/api/... ./internal/ai/... ./internal/rpc/... ./internal/database
 
 
   # ===========================================================================

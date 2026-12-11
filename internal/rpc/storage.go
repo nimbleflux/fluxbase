@@ -742,6 +742,10 @@ func (s *Storage) UpdateExecution(ctx context.Context, exec *Execution) error {
 	return nil
 }
 
+// interruptedExecutionError is recorded on executions that were still pending
+// or running when the server started; see ReapInterruptedExecutions.
+const interruptedExecutionError = "Interrupted: this execution was pending or running when the server started; in-process executions cannot survive a restart"
+
 // ReapInterruptedExecutions marks executions still pending/running when the
 // server starts as failed.
 //
@@ -753,18 +757,23 @@ func (s *Storage) UpdateExecution(ctx context.Context, exec *Execution) error {
 // another replica may have just created; on a single replica, rows older
 // than the grace window at boot cannot belong to this process.
 func (s *Storage) ReapInterruptedExecutions(ctx context.Context, grace time.Duration) (int64, error) {
+	// $1 arrives as a time.Duration, which pgx encodes as an interval. The cast
+	// is what tells PostgreSQL that. Without it the parameter is untyped, and
+	// an untyped operand is assumed to have the other operand's type: the
+	// subtraction became timestamptz - timestamptz, an interval, and the
+	// comparison had no operator, so the reap failed on every boot.
 	query := `
 		UPDATE rpc.executions SET
 			status = 'failed',
-			error_message = 'Interrupted: this execution was pending or running when the server started; in-process executions cannot survive a restart',
+			error_message = $2,
 			completed_at = now()
 		WHERE status IN ('pending', 'running')
-		  AND COALESCE(started_at, created_at) < now() - $1
+		  AND COALESCE(started_at, created_at) < now() - $1::interval
 	`
 
 	var rows int64
 	err := s.WithTenant(ctx, func(tx pgx.Tx) error {
-		tag, execErr := tx.Exec(ctx, query, grace)
+		tag, execErr := tx.Exec(ctx, query, grace, interruptedExecutionError)
 		if execErr != nil {
 			return execErr
 		}
