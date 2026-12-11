@@ -99,8 +99,10 @@ apply_sed deploy/helm/fluxbase/Chart.yaml \
 
 # Postgres image tag pinned by the Helm chart, always kept in sync with the
 # latest immutable tag from versions.json (this drifted silently once).
+# The `;` before the `}` is load-bearing: BSD sed (macOS) rejects a block that
+# closes straight after a substitute, GNU sed accepts both.
 apply_sed deploy/helm/fluxbase/values.yaml \
-  "/fluxbase-postgres/,/pullPolicy/{s/tag: \"[^\"]*\"/tag: \"$(jq -r '.versions[] | select(.latest == true) | "\(.version)-v\(.imageVersion)"' postgres/versions.json)\"/}"
+  "/fluxbase-postgres/,/pullPolicy/{s/tag: \"[^\"]*\"/tag: \"$(jq -r '.versions[] | select(.latest == true) | "\(.version)-v\(.imageVersion)"' postgres/versions.json)\"/;}"
 
 for dir in sdk sdk-react sdk-svelte sdk-next sdk-vue admin; do
   apply_jq "${dir}/package.json" '.version = $version'
