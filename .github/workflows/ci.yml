@@ -146,6 +146,9 @@ jobs:
               - 'Dockerfile.docs'
               - 'docker-compose.yml'
               - '.dockerignore'
+              # Also feeds docker-docs: a change to the link-check config
+              # has to run the link check.
+              - '.lychee.toml'
             ci-config:
               - '.github/workflows/**'
               - '.github/actions/**'
