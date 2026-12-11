@@ -20,6 +20,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { ReasoningEffortSelect } from "./reasoning-effort-select";
 
 interface CreateProviderDialogProps {
   open: boolean;
@@ -38,6 +39,7 @@ export function CreateProviderDialog({
   const [providerType, setProviderType] = useState("openai");
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState("");
+  const [reasoningEffort, setReasoningEffort] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
 
   const resetForm = () => {
@@ -46,6 +48,7 @@ export function CreateProviderDialog({
     setProviderType("openai");
     setApiKey("");
     setModel("");
+    setReasoningEffort("");
     setBaseUrl("");
   };
 
@@ -54,6 +57,7 @@ export function CreateProviderDialog({
       const config: Record<string, unknown> = {};
       if (apiKey) config.api_key = apiKey;
       if (model) config.model = model;
+      if (reasoningEffort) config.reasoning_effort = reasoningEffort;
       if (providerType === "ollama" && baseUrl) config.base_url = baseUrl;
 
       const { error } = await client.admin.ai.createProvider({
@@ -164,6 +168,14 @@ export function CreateProviderDialog({
               onChange={(e) => setModel(e.target.value)}
             />
           </div>
+
+          {(providerType === "openai" || providerType === "azure") && (
+            <ReasoningEffortSelect
+              id="provider-reasoning-effort"
+              value={reasoningEffort}
+              onValueChange={setReasoningEffort}
+            />
+          )}
 
           {providerType === "ollama" && (
             <div>

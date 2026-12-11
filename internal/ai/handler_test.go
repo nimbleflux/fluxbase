@@ -1152,3 +1152,39 @@ func TestHandler_SyncChatbots(t *testing.T) {
 
 // strPtr helper now lives in tool_audit.go (production) so both the agent
 // runtime and tests share one definition.
+
+func TestMergeProviderConfig(t *testing.T) {
+	t.Run("sets the keys that arrive and keeps the others", func(t *testing.T) {
+		stored := map[string]string{"api_key": "sk-old", "model": "gpt-4.1", "base_url": "https://example.test"}
+		got := mergeProviderConfig(stored, map[string]any{"model": "gpt-6.1-terra", "max_tokens": 4096})
+		assert.Equal(t, map[string]string{
+			"api_key":    "sk-old",
+			"model":      "gpt-6.1-terra",
+			"base_url":   "https://example.test",
+			"max_tokens": "4096",
+		}, got)
+	})
+
+	t.Run("removes a setting that arrives empty", func(t *testing.T) {
+		stored := map[string]string{"model": "gpt-6.1-terra", "reasoning_effort": "none"}
+		got := mergeProviderConfig(stored, map[string]any{"model": "gpt-4.1", "reasoning_effort": ""})
+		assert.Equal(t, map[string]string{"model": "gpt-4.1"}, got)
+	})
+
+	t.Run("keeps a secret that arrives empty", func(t *testing.T) {
+		stored := map[string]string{"api_key": "sk-old", "model": "gpt-4.1"}
+		got := mergeProviderConfig(stored, map[string]any{"api_key": "", "model": "gpt-4.1-mini"})
+		assert.Equal(t, map[string]string{"api_key": "sk-old", "model": "gpt-4.1-mini"}, got)
+	})
+
+	t.Run("ignores the masked api key the dashboard echoes back", func(t *testing.T) {
+		stored := map[string]string{"api_key": "sk-old"}
+		got := mergeProviderConfig(stored, map[string]any{"api_key": "***masked***", "model": "gpt-4.1"})
+		assert.Equal(t, map[string]string{"api_key": "sk-old", "model": "gpt-4.1"}, got)
+	})
+
+	t.Run("works when nothing is stored", func(t *testing.T) {
+		got := mergeProviderConfig(nil, map[string]any{"model": "gpt-4.1"})
+		assert.Equal(t, map[string]string{"model": "gpt-4.1"}, got)
+	})
+}

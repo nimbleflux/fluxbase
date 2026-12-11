@@ -380,3 +380,38 @@ func TestAzureStreamOptions_Struct(t *testing.T) {
 		assert.Contains(t, string(data), `"include_usage":true`)
 	})
 }
+
+func TestAzureProvider_ReasoningEffort(t *testing.T) {
+	req := &ChatRequest{Messages: []Message{{Role: RoleUser, Content: "Hi"}}}
+
+	t.Run("is sent when configured", func(t *testing.T) {
+		provider := &azureProvider{config: AzureConfig{DeploymentName: "gpt-6", ReasoningEffort: "none"}}
+		data, err := json.Marshal(provider.buildRequest(req))
+		require.NoError(t, err)
+		assert.Contains(t, string(data), `"reasoning_effort":"none"`)
+	})
+
+	t.Run("is omitted when not configured", func(t *testing.T) {
+		provider := &azureProvider{config: AzureConfig{DeploymentName: "gpt-4"}}
+		data, err := json.Marshal(provider.buildRequest(req))
+		require.NoError(t, err)
+		assert.NotContains(t, string(data), "reasoning_effort")
+	})
+
+	t.Run("is read from the provider config", func(t *testing.T) {
+		provider, err := NewAzureProvider(ProviderConfig{
+			Name: "azure-main",
+			Type: ProviderTypeAzure,
+			Config: map[string]string{
+				"api_key":          "test-key",
+				"endpoint":         "https://test.openai.azure.com/",
+				"deployment_name":  "gpt-6",
+				"reasoning_effort": "none",
+			},
+		})
+		require.NoError(t, err)
+		azure, ok := provider.(*azureProvider)
+		require.True(t, ok)
+		assert.Equal(t, "none", azure.config.ReasoningEffort)
+	})
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 )
 
 // ProviderType represents the type of AI provider
@@ -182,6 +183,10 @@ type OpenAIConfig struct {
 	Model          string `json:"model"`
 	OrganizationID string `json:"organization_id,omitempty"`
 	BaseURL        string `json:"base_url,omitempty"` // For API-compatible services
+	// ReasoningEffort is sent as reasoning_effort when set. Empty leaves the
+	// choice to the provider. OpenAI's reasoning models from GPT-5.6 on call
+	// functions on Chat Completions only when this is "none".
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 // AzureConfig represents Azure OpenAI-specific configuration
@@ -190,6 +195,15 @@ type AzureConfig struct {
 	Endpoint       string `json:"endpoint"`
 	DeploymentName string `json:"deployment_name"`
 	APIVersion     string `json:"api_version"`
+	// ReasoningEffort is sent as reasoning_effort when set; see OpenAIConfig.
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+}
+
+// normalizeReasoningEffort tidies a configured reasoning effort. The value is
+// forwarded to the provider as reasoning_effort, and which values a model
+// accepts is the provider's to answer, so nothing is rejected here.
+func normalizeReasoningEffort(v string) string {
+	return strings.ToLower(strings.TrimSpace(v))
 }
 
 // OllamaConfig represents Ollama-specific configuration
@@ -227,10 +241,11 @@ func NewProvider(config ProviderConfig) (Provider, error) {
 func NewOpenAIProvider(config ProviderConfig) (Provider, error) {
 	// Parse OpenAI-specific config from Config map
 	openaiConfig := OpenAIConfig{
-		APIKey:         config.Config["api_key"],
-		Model:          config.Model,
-		OrganizationID: config.Config["organization_id"],
-		BaseURL:        config.Config["base_url"],
+		APIKey:          config.Config["api_key"],
+		Model:           config.Model,
+		OrganizationID:  config.Config["organization_id"],
+		BaseURL:         config.Config["base_url"],
+		ReasoningEffort: normalizeReasoningEffort(config.Config["reasoning_effort"]),
 	}
 
 	if openaiConfig.APIKey == "" {
@@ -253,10 +268,11 @@ func NewOpenAIProvider(config ProviderConfig) (Provider, error) {
 func NewAzureProvider(config ProviderConfig) (Provider, error) {
 	// Parse Azure-specific config from Config map
 	azureConfig := AzureConfig{
-		APIKey:         config.Config["api_key"],
-		Endpoint:       config.Config["endpoint"],
-		DeploymentName: config.Config["deployment_name"],
-		APIVersion:     config.Config["api_version"],
+		APIKey:          config.Config["api_key"],
+		Endpoint:        config.Config["endpoint"],
+		DeploymentName:  config.Config["deployment_name"],
+		APIVersion:      config.Config["api_version"],
+		ReasoningEffort: normalizeReasoningEffort(config.Config["reasoning_effort"]),
 	}
 
 	if azureConfig.APIKey == "" {

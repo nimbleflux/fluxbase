@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -86,6 +87,7 @@ type openAIRequest struct {
 	StreamOptions       *openAIStreamOptions `json:"stream_options,omitempty"`
 	ToolChoice          interface{}          `json:"tool_choice,omitempty"`
 	ParallelToolCalls   *bool                `json:"parallel_tool_calls,omitempty"`
+	ReasoningEffort     string               `json:"reasoning_effort,omitempty"`
 }
 
 // openAIStreamOptions configures streaming behavior
@@ -335,6 +337,7 @@ func (p *openAIProvider) buildRequest(req *ChatRequest) openAIRequest {
 		Tools:             tools,
 		ToolChoice:        req.ToolChoice,
 		ParallelToolCalls: parallelToolCalls,
+		ReasoningEffort:   p.config.ReasoningEffort,
 	}
 
 	// Use max_completion_tokens by default (newer models)
@@ -390,13 +393,35 @@ func supportsTemperature(model string) bool {
 		return false
 	}
 
-	// GPT-5 models don't support custom temperature
-	if strings.HasPrefix(model, "gpt-5") {
+	// GPT-5 and every later generation don't support custom temperature:
+	// OpenAI rejects the parameter for them
+	if major, ok := gptGeneration(model); ok && major >= 5 {
 		return false
 	}
 
 	// All other models support temperature
 	return true
+}
+
+// gptGeneration reports the generation number of a GPT model name ("gpt-5.1"
+// and "gpt-6.2-sol" are 5 and 6). ok is false for any other name.
+func gptGeneration(model string) (int, bool) {
+	rest, ok := strings.CutPrefix(model, "gpt-")
+	if !ok {
+		return 0, false
+	}
+	end := 0
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return 0, false
+	}
+	generation, err := strconv.Atoi(rest[:end])
+	if err != nil {
+		return 0, false
+	}
+	return generation, true
 }
 
 // setHeaders sets the required headers for OpenAI API requests
