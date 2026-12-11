@@ -84,7 +84,97 @@ func (p *azureProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatRespon
 	azureReq := p.buildRequest(req)
 	azureReq.Stream = false
 
-	// Make HTTP request
+	resp, err := p.postAzureChatCompletions(ctx, &azureReq)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	// Read response body
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+	status := resp.StatusCode
+
+	// Same self-healing retry as the OpenAI provider: a model that reasons
+	// by default refuses function tools unless reasoning_effort is "none".
+	if reasoningEffortRetryEligible(azureReq.ReasoningEffort, len(azureReq.Tools) > 0, status, respBody) {
+		azureReq.ReasoningEffort = "none"
+		retryResp, retryErr := p.postAzureChatCompletions(ctx, &azureReq)
+		if retryErr != nil {
+			return nil, retryErr
+		}
+		defer func() { _ = retryResp.Body.Close() }()
+		retryBody, retryErr := io.ReadAll(retryResp.Body)
+		if retryErr != nil {
+			return nil, fmt.Errorf("failed to read response: %w", retryErr)
+		}
+		status, respBody = retryResp.StatusCode, retryBody
+	}
+
+	// Parse response (same format as OpenAI)
+	var azureResp openAIResponse
+	if err := json.Unmarshal(respBody, &azureResp); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	}
+
+	// Check for API error
+	if azureResp.Error != nil {
+		return nil, fmt.Errorf("azure error: %s (type: %s, code: %s)",
+			azureResp.Error.Message, azureResp.Error.Type, azureResp.Error.Code)
+	}
+
+	// Check HTTP status
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("azure returned status %d: %s", status, string(respBody))
+	}
+
+	// Convert to our response format
+	return p.convertResponse(&azureResp), nil
+}
+
+// ChatStream sends a streaming chat request to Azure OpenAI
+func (p *azureProvider) ChatStream(ctx context.Context, req *ChatRequest, callback StreamCallback) error {
+	// Build request
+	azureReq := p.buildRequest(req)
+	azureReq.Stream = true
+	azureReq.StreamOptions = &azureStreamOptions{IncludeUsage: true}
+
+	resp, err := p.postAzureChatCompletions(ctx, &azureReq)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	// Check HTTP status
+	if resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(resp.Body)
+		if !reasoningEffortRetryEligible(azureReq.ReasoningEffort, len(azureReq.Tools) > 0, resp.StatusCode, respBody) {
+			return fmt.Errorf("azure returned status %d: %s", resp.StatusCode, string(respBody))
+		}
+		// Same self-healing retry as the OpenAI provider; stream the retry.
+		azureReq.ReasoningEffort = "none"
+		retryResp, retryErr := p.postAzureChatCompletions(ctx, &azureReq)
+		if retryErr != nil {
+			return retryErr
+		}
+		defer func() { _ = retryResp.Body.Close() }()
+		if retryResp.StatusCode != http.StatusOK {
+			retryBody, _ := io.ReadAll(retryResp.Body)
+			return fmt.Errorf("azure returned status %d after retry with reasoning_effort=none: %s",
+				retryResp.StatusCode, string(retryBody))
+		}
+		return p.processStream(ctx, retryResp.Body, callback)
+	}
+
+	// Process SSE stream (same format as OpenAI)
+	return p.processStream(ctx, resp.Body, callback)
+}
+
+// postAzureChatCompletions marshals req and POSTs it to the deployment's
+// chat completions endpoint. The caller owns (and closes) the response body.
+func (p *azureProvider) postAzureChatCompletions(ctx context.Context, azureReq *azureRequest) (*http.Response, error) {
 	body, err := json.Marshal(azureReq)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
@@ -101,69 +191,7 @@ func (p *azureProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatRespon
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-
-	// Read response body
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	// Parse response (same format as OpenAI)
-	var azureResp openAIResponse
-	if err := json.Unmarshal(respBody, &azureResp); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-
-	// Check for API error
-	if azureResp.Error != nil {
-		return nil, fmt.Errorf("azure error: %s (type: %s, code: %s)",
-			azureResp.Error.Message, azureResp.Error.Type, azureResp.Error.Code)
-	}
-
-	// Check HTTP status
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("azure returned status %d: %s", resp.StatusCode, string(respBody))
-	}
-
-	// Convert to our response format
-	return p.convertResponse(&azureResp), nil
-}
-
-// ChatStream sends a streaming chat request to Azure OpenAI
-func (p *azureProvider) ChatStream(ctx context.Context, req *ChatRequest, callback StreamCallback) error {
-	// Build request
-	azureReq := p.buildRequest(req)
-	azureReq.Stream = true
-	azureReq.StreamOptions = &azureStreamOptions{IncludeUsage: true}
-
-	// Make HTTP request
-	body, err := json.Marshal(azureReq)
-	if err != nil {
-		return fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", p.getEndpointURL(), bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-
-	p.setHeaders(httpReq)
-
-	resp, err := p.httpClient.Do(httpReq)
-	if err != nil {
-		return fmt.Errorf("failed to send request: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	// Check HTTP status
-	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("azure returned status %d: %s", resp.StatusCode, string(respBody))
-	}
-
-	// Process SSE stream (same format as OpenAI)
-	return p.processStream(ctx, resp.Body, callback)
+	return resp, nil
 }
 
 // azureRequest is the same as OpenAI request
@@ -235,6 +263,19 @@ func (p *azureProvider) buildRequest(req *ChatRequest) azureRequest {
 		parallelToolCalls = &t
 	}
 
+	// Same default as the OpenAI provider: models that reason by default
+	// refuse function tools unless reasoning_effort is "none". Azure
+	// deployments carry arbitrary names, so this heuristic only fires when
+	// the deployment name looks like a GPT-6 model; for the rest the
+	// retry-on-refusal in Chat/ChatStream is what heals a refused turn.
+	// An explicit effort always wins.
+	effort := p.config.ReasoningEffort
+	if effort == "" && len(tools) > 0 {
+		if major, ok := gptGeneration(strings.ToLower(p.config.DeploymentName)); ok && major >= 6 {
+			effort = "none"
+		}
+	}
+
 	return azureRequest{
 		Messages:          messages,
 		Tools:             tools,
@@ -242,7 +283,7 @@ func (p *azureProvider) buildRequest(req *ChatRequest) azureRequest {
 		Temperature:       req.Temperature,
 		ToolChoice:        req.ToolChoice,
 		ParallelToolCalls: parallelToolCalls,
-		ReasoningEffort:   p.config.ReasoningEffort,
+		ReasoningEffort:   effort,
 	}
 }
 

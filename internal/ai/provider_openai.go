@@ -191,7 +191,103 @@ func (p *openAIProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatRespo
 	openaiReq := p.buildRequest(req)
 	openaiReq.Stream = false
 
-	// Make HTTP request
+	resp, err := p.postChatCompletions(ctx, &openaiReq)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	// Read response body
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+	status := resp.StatusCode
+
+	// A model that reasons by default refuses function tools unless
+	// reasoning_effort is "none" — its own error says so. buildRequest
+	// defaults unset configs to none for GPT-6 and later; this retry also
+	// covers an explicit effort the model rejects, and models the generation
+	// heuristic does not know. One attempt; structured-error match only.
+	if reasoningEffortRetryEligible(openaiReq.ReasoningEffort, len(openaiReq.Tools) > 0, status, respBody) {
+		openaiReq.ReasoningEffort = "none"
+		retryResp, retryErr := p.postChatCompletions(ctx, &openaiReq)
+		if retryErr != nil {
+			return nil, retryErr
+		}
+		defer func() { _ = retryResp.Body.Close() }()
+		retryBody, retryErr := io.ReadAll(retryResp.Body)
+		if retryErr != nil {
+			return nil, fmt.Errorf("failed to read response: %w", retryErr)
+		}
+		status, respBody = retryResp.StatusCode, retryBody
+	}
+
+	// Parse response
+	var openaiResp openAIResponse
+	if err := json.Unmarshal(respBody, &openaiResp); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	}
+
+	// Check for API error
+	if openaiResp.Error != nil {
+		return nil, fmt.Errorf("openai error: %s (type: %s, code: %s)",
+			openaiResp.Error.Message, openaiResp.Error.Type, openaiResp.Error.Code)
+	}
+
+	// Check HTTP status
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("openai returned status %d: %s", status, string(respBody))
+	}
+
+	// Convert to our response format
+	return p.convertResponse(&openaiResp), nil
+}
+
+// ChatStream sends a streaming chat request to OpenAI
+func (p *openAIProvider) ChatStream(ctx context.Context, req *ChatRequest, callback StreamCallback) error {
+	// Build OpenAI request
+	openaiReq := p.buildRequest(req)
+	openaiReq.Stream = true
+	openaiReq.StreamOptions = &openAIStreamOptions{IncludeUsage: true}
+
+	resp, err := p.postChatCompletions(ctx, &openaiReq)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	// Check HTTP status
+	if resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(resp.Body)
+		if !reasoningEffortRetryEligible(openaiReq.ReasoningEffort, len(openaiReq.Tools) > 0, resp.StatusCode, respBody) {
+			return fmt.Errorf("openai returned status %d: %s", resp.StatusCode, string(respBody))
+		}
+		// The model refuses function tools with the reasoning_effort we
+		// sent; its own error says "none" fixes it. Retry once and stream
+		// the retried response.
+		openaiReq.ReasoningEffort = "none"
+		retryResp, retryErr := p.postChatCompletions(ctx, &openaiReq)
+		if retryErr != nil {
+			return retryErr
+		}
+		defer func() { _ = retryResp.Body.Close() }()
+		if retryResp.StatusCode != http.StatusOK {
+			retryBody, _ := io.ReadAll(retryResp.Body)
+			return fmt.Errorf("openai returned status %d after retry with reasoning_effort=none: %s",
+				retryResp.StatusCode, string(retryBody))
+		}
+		return p.processStream(ctx, retryResp.Body, callback)
+	}
+
+	// Process SSE stream
+	return p.processStream(ctx, resp.Body, callback)
+}
+
+// postChatCompletions marshals req and POSTs it to the chat completions
+// endpoint. The caller owns (and closes) the response body. Shared by Chat
+// and ChatStream so the reasoning-effort retry is written once per path.
+func (p *openAIProvider) postChatCompletions(ctx context.Context, openaiReq *openAIRequest) (*http.Response, error) {
 	body, err := json.Marshal(openaiReq)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
@@ -208,69 +304,29 @@ func (p *openAIProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatRespo
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-
-	// Read response body
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	// Parse response
-	var openaiResp openAIResponse
-	if err := json.Unmarshal(respBody, &openaiResp); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-
-	// Check for API error
-	if openaiResp.Error != nil {
-		return nil, fmt.Errorf("openai error: %s (type: %s, code: %s)",
-			openaiResp.Error.Message, openaiResp.Error.Type, openaiResp.Error.Code)
-	}
-
-	// Check HTTP status
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("openai returned status %d: %s", resp.StatusCode, string(respBody))
-	}
-
-	// Convert to our response format
-	return p.convertResponse(&openaiResp), nil
+	return resp, nil
 }
 
-// ChatStream sends a streaming chat request to OpenAI
-func (p *openAIProvider) ChatStream(ctx context.Context, req *ChatRequest, callback StreamCallback) error {
-	// Build OpenAI request
-	openaiReq := p.buildRequest(req)
-	openaiReq.Stream = true
-	openaiReq.StreamOptions = &openAIStreamOptions{IncludeUsage: true}
-
-	// Make HTTP request
-	body, err := json.Marshal(openaiReq)
-	if err != nil {
-		return fmt.Errorf("failed to marshal request: %w", err)
+// reasoningEffortRetryEligible reports whether a failed chat request is the
+// "function tools with reasoning_effort are not supported" refusal that one
+// retry with reasoning_effort forced to "none" can fix. It matches the
+// structured error fields, not the prose: if OpenAI rewords the message the
+// retry simply does not fire rather than firing wrongly. Azure OpenAI
+// returns the same error shape, so both providers share this check.
+func reasoningEffortRetryEligible(effort string, hasTools bool, status int, body []byte) bool {
+	if effort == "none" || !hasTools || status != http.StatusBadRequest {
+		return false
 	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", p.config.BaseURL+"/chat/completions", bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
+	var parsed struct {
+		Error struct {
+			Type  string `json:"type"`
+			Param string `json:"param"`
+		} `json:"error"`
 	}
-
-	p.setHeaders(httpReq)
-
-	resp, err := p.httpClient.Do(httpReq)
-	if err != nil {
-		return fmt.Errorf("failed to send request: %w", err)
+	if json.Unmarshal(body, &parsed) != nil {
+		return false
 	}
-	defer func() { _ = resp.Body.Close() }()
-
-	// Check HTTP status
-	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("openai returned status %d: %s", resp.StatusCode, string(respBody))
-	}
-
-	// Process SSE stream
-	return p.processStream(ctx, resp.Body, callback)
+	return parsed.Error.Type == "invalid_request_error" && parsed.Error.Param == "reasoning_effort"
 }
 
 // buildRequest converts our ChatRequest to OpenAI format
@@ -330,6 +386,19 @@ func (p *openAIProvider) buildRequest(req *ChatRequest) openAIRequest {
 		parallelToolCalls = &t
 	}
 
+	// Models that reason by default (GPT-6 and later) refuse function tools
+	// with any reasoning_effort but "none" on Chat Completions — the API's
+	// own error says to set it. When no effort is configured and the request
+	// carries tools, default to "none" so the turn works out of the box. An
+	// explicit effort always wins; earlier generations keep their default,
+	// which Chat Completions still accepts alongside tools.
+	effort := p.config.ReasoningEffort
+	if effort == "" && len(tools) > 0 {
+		if major, ok := gptGeneration(strings.ToLower(model)); ok && major >= 6 {
+			effort = "none"
+		}
+	}
+
 	// Build request with appropriate token parameter based on model
 	openAIReq := openAIRequest{
 		Model:             model,
@@ -337,7 +406,7 @@ func (p *openAIProvider) buildRequest(req *ChatRequest) openAIRequest {
 		Tools:             tools,
 		ToolChoice:        req.ToolChoice,
 		ParallelToolCalls: parallelToolCalls,
-		ReasoningEffort:   p.config.ReasoningEffort,
+		ReasoningEffort:   effort,
 	}
 
 	// Use max_completion_tokens by default (newer models)
