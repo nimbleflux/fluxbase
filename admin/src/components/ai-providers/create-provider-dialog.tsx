@@ -42,6 +42,10 @@ export function CreateProviderDialog({
   const [reasoningEffort, setReasoningEffort] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
 
+  // Only these two providers read reasoning_effort.
+  const usesReasoningEffort =
+    providerType === "openai" || providerType === "azure";
+
   const resetForm = () => {
     setName("");
     setDisplayName("");
@@ -57,7 +61,8 @@ export function CreateProviderDialog({
       const config: Record<string, unknown> = {};
       if (apiKey) config.api_key = apiKey;
       if (model) config.model = model;
-      if (reasoningEffort) config.reasoning_effort = reasoningEffort;
+      if (usesReasoningEffort && reasoningEffort)
+        config.reasoning_effort = reasoningEffort;
       if (providerType === "ollama" && baseUrl) config.base_url = baseUrl;
 
       const { error } = await client.admin.ai.createProvider({
@@ -169,7 +174,7 @@ export function CreateProviderDialog({
             />
           </div>
 
-          {(providerType === "openai" || providerType === "azure") && (
+          {usesReasoningEffort && (
             <ReasoningEffortSelect
               id="provider-reasoning-effort"
               value={reasoningEffort}
