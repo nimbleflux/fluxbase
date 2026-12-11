@@ -80,9 +80,14 @@ user_agent = "Mozilla/5.0 (compatible; lychee-link-checker)"
 
 # Exclude files matching these patterns
 exclude_path = [
-  # Exclude auto-generated TypeDoc API docs (many internal links)
-  "dist/api/sdk/",
-  "dist/api/sdk-react/",
+  # Exclude the auto-generated API docs (TypeDoc + Dokka output): thousands of
+  # internal links that mirror the live site. Bulk-checking them against the
+  # edge intermittently drops connections (Cloudflare), which failed the job
+  # on links nobody wrote — the failures moved to a different random subset
+  # on every re-run while every URL verified live by hand.
+  "dist/api/",
+  # Generated sitemap: every URL on the site, same bulk-check problem.
+  "dist/sitemap",
 ]
 
 # Cache results to speed up subsequent runs
