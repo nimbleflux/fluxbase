@@ -1074,6 +1074,34 @@ describe('FluxbaseAIChat', () => {
       expect(onError).toHaveBeenCalledWith('Unknown error', undefined, undefined);
     });
 
+    it('should pass the server detail to onError and onEvent when the server sends one', async () => {
+      const onError = vi.fn();
+      const onEvent = vi.fn();
+      const chat = new FluxbaseAIChat({
+        wsUrl: 'ws://localhost:8080/ai/ws',
+        onError,
+        onEvent,
+      });
+
+      const connectPromise = chat.connect();
+      mockWs.simulateOpen();
+      await connectPromise;
+
+      const detail = 'openai returned status 400: Function tools with reasoning_effort are not supported';
+      mockWs.simulateMessage({
+        type: 'error',
+        conversation_id: 'conv-123',
+        error: 'Error generating response',
+        code: 'STREAM_ERROR',
+        detail,
+      });
+
+      expect(onError).toHaveBeenCalledWith('Error generating response', 'STREAM_ERROR', 'conv-123', detail);
+      expect(onEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'error', code: 'STREAM_ERROR', detail }),
+      );
+    });
+
     it('should handle invalid JSON gracefully', async () => {
       const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
       const chat = new FluxbaseAIChat({

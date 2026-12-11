@@ -251,6 +251,9 @@ type ServerMessage struct {
 	AgentThought *AgentThought `json:"agent_thought,omitempty"`
 	Error        string        `json:"error,omitempty"`
 	Code         string        `json:"code,omitempty"`
+	// Detail is the underlying cause of an error, sent to instance admins
+	// only (see errorWithDetail). Omitted for everyone else.
+	Detail string `json:"detail,omitempty"`
 }
 
 // DailyQuotaSnapshot is a point-in-time view of the per-user daily counters
@@ -553,6 +556,43 @@ func (h *ChatHandler) sendError(chatCtx *ChatContext, conversationID, code, mess
 		Code:           code,
 		Error:          message,
 	})
+}
+
+// maxErrorDetailRunes caps the detail sent with an error.
+const maxErrorDetailRunes = 2000
+
+// errorWithDetail is the message for a request that failed on the server's
+// side. Instance admins also get the underlying error, which is what tells an
+// account out of credit from a model that refuses function calls or a key
+// that no longer works. Other users get the generic message only: a
+// provider's error can name the model, the account and a masked key.
+func errorWithDetail(conversationID, code, message string, err error, instanceAdmin bool) ServerMessage {
+	msg := ServerMessage{
+		Type:           "error",
+		ConversationID: conversationID,
+		Code:           code,
+		Error:          message,
+	}
+	if instanceAdmin && err != nil {
+		msg.Detail = errorDetail(err)
+	}
+	return msg
+}
+
+// errorDetail returns err's text, cut to maxErrorDetailRunes on a character
+// boundary.
+func errorDetail(err error) string {
+	runes := []rune(err.Error())
+	if len(runes) <= maxErrorDetailRunes {
+		return string(runes)
+	}
+	return string(runes[:maxErrorDetailRunes]) + "…"
+}
+
+// sendErrorWithDetail sends a generic error to the client, with the cause
+// attached when the client is an instance admin.
+func (h *ChatHandler) sendErrorWithDetail(chatCtx *ChatContext, conversationID, code, message string, err error) {
+	h.send(chatCtx, errorWithDetail(conversationID, code, message, err, isInstanceAdminPrincipal(chatCtx)))
 }
 
 func (h *ChatHandler) sendProgress(chatCtx *ChatContext, conversationID, step, message string) {

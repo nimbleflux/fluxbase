@@ -19,6 +19,7 @@ Chat event data
 | <a id="conversationid"></a> `conversationId?` | `string` | - |
 | <a id="data"></a> `data?` | `Record`\<`string`, `any`\>[] | - |
 | <a id="delta"></a> `delta?` | `string` | - |
+| <a id="detail"></a> `detail?` | `string` | Underlying cause of an error, on error events. Present for instance admins only. |
 | <a id="error"></a> `error?` | `string` | - |
 | <a id="message"></a> `message?` | `string` | - |
 | <a id="pagecontext"></a> `pageContext?` | `string` | Echo of the client's page_context, on agent_transition events. |

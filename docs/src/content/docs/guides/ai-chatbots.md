@@ -100,14 +100,33 @@ chat.sendMessage(conversationId, "Show me the top 10 users by order count");
 
 The chat client provides several event callbacks:
 
-| Callback        | Description                  | Parameters                                                                                |
-| --------------- | ---------------------------- | ----------------------------------------------------------------------------------------- |
-| `onEvent`       | All events (general handler) | `(event: AIChatEvent) => void`                                                            |
-| `onContent`     | Streaming content chunks     | `(delta: string, conversationId: string) => void`                                         |
-| `onProgress`    | Progress updates             | `(step: string, message: string, conversationId: string) => void`                         |
-| `onQueryResult` | SQL query results            | `(query, summary, rowCount, data, conversationId) => void`                                |
-| `onDone`        | Message completion           | `(usage: AIUsageStats \| undefined, conversationId) => void`                              |
-| `onError`       | Error events                 | `(error: string, code: string \| undefined, conversationId: string \| undefined) => void` |
+| Callback        | Description                  | Parameters                                                                                                    |
+| --------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `onEvent`       | All events (general handler) | `(event: AIChatEvent) => void`                                                                                |
+| `onContent`     | Streaming content chunks     | `(delta: string, conversationId: string) => void`                                                             |
+| `onProgress`    | Progress updates             | `(step: string, message: string, conversationId: string) => void`                                             |
+| `onQueryResult` | SQL query results            | `(query, summary, rowCount, data, conversationId) => void`                                                    |
+| `onDone`        | Message completion           | `(usage: AIUsageStats \| undefined, conversationId) => void`                                                  |
+| `onError`       | Error events                 | `(error: string, code: string \| undefined, conversationId: string \| undefined, detail?: string) => void`    |
+
+An error event carries a generic `error` and a `code`. When the request failed
+on the server's side (`STREAM_ERROR`, `PROVIDER_ERROR`), instance admins also
+get `detail`: the provider's own message, such as `You have no credits
+remaining` or `Function tools with reasoning_effort are not supported`. Other
+users never receive it, because a provider's message can name the model, the
+account and a masked key.
+
+```typescript
+const chat = new FluxbaseAIChat({
+  // …
+  onError: (error, code, conversationId, detail) => {
+    if (detail) {
+      // Instance admin: the provider's own message
+      console.error(`Assistant failed: ${detail}`);
+    }
+  },
+});
+```
 
 ### React Example
 
@@ -860,6 +879,15 @@ Restrict database operations to prevent data modification:
 - Verify API key is correct
 - Check provider is enabled
 - Ensure API key has sufficient credits/quota
+
+**"Error generating response" (`STREAM_ERROR`):**
+
+- The provider refused the request or failed while answering
+- Instance admins get the provider's message as `detail` on the error event
+  and in the server log under `Chat stream error`; other users get the
+  generic text only
+- Common causes are an account without credits (HTTP 429) and a model that
+  will not call functions as configured (HTTP 400)
 
 ### Query Execution Errors
 

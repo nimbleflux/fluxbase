@@ -47,6 +47,8 @@ export interface AIChatEvent {
   pageContext?: string;
   error?: string;
   code?: string;
+  /** Underlying cause of an error, on error events. Present for instance admins only. */
+  detail?: string;
 }
 
 /**
@@ -108,11 +110,17 @@ export interface AIChatOptions {
     thought: AIAgentThought,
     conversationId: string,
   ) => void;
-  /** Callback for errors */
+  /**
+   * Callback for errors.
+   *
+   * `detail` is the server's underlying cause. The server attaches it for
+   * instance admins only, so it is absent for other users.
+   */
   onError?: (
     error: string,
     code: string | undefined,
     conversationId: string | undefined,
+    detail?: string,
   ) => void;
   /** Reconnect attempts (0 = no reconnect) */
   reconnectAttempts?: number;
@@ -503,11 +511,22 @@ export class FluxbaseAIChat {
             this.pendingStartResolve = null;
             this.pendingStartReject = null;
           }
-          this.options.onError?.(
-            message.error || "Unknown error",
-            message.code,
-            message.conversation_id,
-          );
+          // Without a detail the callback keeps its three arguments, so
+          // callers that assert on them are unaffected.
+          if (message.detail !== undefined) {
+            this.options.onError?.(
+              message.error || "Unknown error",
+              message.code,
+              message.conversation_id,
+              message.detail,
+            );
+          } else {
+            this.options.onError?.(
+              message.error || "Unknown error",
+              message.code,
+              message.conversation_id,
+            );
+          }
           break;
       }
 
@@ -537,6 +556,7 @@ export class FluxbaseAIChat {
       pageContext: message.page_context,
       error: message.error,
       code: message.code,
+      detail: message.detail,
     };
   }
 

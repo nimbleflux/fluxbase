@@ -15,7 +15,7 @@ Chat connection options
 | <a id="onagenttransition"></a> `onAgentTransition?` | (`transition`, `conversationId`) => `void` | Callback for agent transition events (supervisor mode only). Fires when the supervisor routes to a specialist agent, when one agent hands off to another, and when the synthesizer/verifier engage. Use this to render the multi-agent flow as observable UI. |
 | <a id="oncontent"></a> `onContent?` | (`delta`, `conversationId`) => `void` | Callback for content chunks (streaming) |
 | <a id="ondone"></a> `onDone?` | (`usage`, `conversationId`, `extras?`) => `void` | Callback when message is complete |
-| <a id="onerror"></a> `onError?` | (`error`, `code`, `conversationId`) => `void` | Callback for errors |
+| <a id="onerror"></a> `onError?` | (`error`, `code`, `conversationId`, `detail`) => `void` | Callback for errors. `detail` is the server's underlying cause, attached for instance admins only. |
 | <a id="onevent"></a> `onEvent?` | (`event`) => `void` | Callback for all events |
 | <a id="onprogress"></a> `onProgress?` | (`step`, `message`, `conversationId`) => `void` | Callback for progress updates |
 | <a id="onqueryresult"></a> `onQueryResult?` | (`query`, `summary`, `rowCount`, `data`, `conversationId`) => `void` | Callback for query results |
