@@ -7,6 +7,37 @@ This file is generated from the conventional-commit history by
 [git-cliff](https://github.com/orhun/git-cliff) at release time — do not
 hand-edit release sections. See RELEASING.md for the release process.
 
+## v2026.12.2 (2026-12-11)
+
+
+### Bug fixes
+
+
+- **ci:** Exclude the generated API docs and sitemap from the link check @bartcode
+
+
+### Dependencies
+
+
+- **deps:** Update module golang.org/x/net to v0.64.0 [security] (#480) @renovate[bot]
+
+
+### Features
+
+
+- **ai:** Tell instance admins why a chat turn failed @bartcode
+
+- **ai:** Reasoning effort per OpenAI and Azure provider @bartcode
+
+
+### Miscellaneous
+
+
+- **release:** Stop tracking the generated changelog artifact (#479) @bartcode
+
+- Update version to 2026.12.1 in deployment files @github-actions[bot]
+
+
 ## v2026.12.1 (2026-12-09)
 
 
