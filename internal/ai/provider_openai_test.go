@@ -506,18 +506,23 @@ func TestOpenAIProvider_ReasoningEffortDefault(t *testing.T) {
 		effort   string
 		hasTools bool
 		want     string
+		baseURL  string // empty is OpenAI's own API
 	}{
-		{"gpt-6 with tools and no configured effort defaults to none", "gpt-6.1-terra", "", true, "none"},
-		{"a bare GPT-6 generation also defaults", "gpt-6", "", true, "none"},
-		{"mixed case is still detected", "GPT-6.2-Sol", "", true, "none"},
-		{"an explicit effort wins over the default", "gpt-6.2-sol", "high", true, "high"},
-		{"GPT-5 keeps its default with tools", "gpt-5.2", "", true, ""},
-		{"GPT-6 without tools keeps its default", "gpt-6-astra", "", false, ""},
-		{"a non-GPT model is untouched", "gpt-4o", "", true, ""},
+		{"gpt-6 with tools and no configured effort defaults to none", "gpt-6.1-terra", "", true, "none", ""},
+		{"a bare GPT-6 generation also defaults", "gpt-6", "", true, "none", ""},
+		{"mixed case is still detected", "GPT-6.2-Sol", "", true, "none", ""},
+		{"an explicit effort wins over the default", "gpt-6.2-sol", "high", true, "high", ""},
+		{"GPT-5 keeps its default with tools", "gpt-5.2", "", true, "", ""},
+		{"GPT-6 without tools keeps its default", "gpt-6-astra", "", false, "", ""},
+		{"a non-GPT model is untouched", "gpt-4o", "", true, "", ""},
+		{"the default is recognised on OpenAI's own address", "gpt-6.1-terra", "", true, "none", "https://api.openai.com/v1"},
+		{"a custom base URL gets no default", "gpt-6.1-terra", "", true, "", "https://gateway.example/v1"},
+		{"a custom base URL still sends a configured effort", "gpt-6.1-terra", "low", true, "low", "https://gateway.example/v1"},
+		{"a host that merely contains OpenAI's is not OpenAI", "gpt-6.1-terra", "", true, "", "https://api.openai.com.example.net/v1"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			provider := &openAIProvider{config: OpenAIConfig{Model: tc.model, ReasoningEffort: tc.effort}}
+			provider := &openAIProvider{config: OpenAIConfig{Model: tc.model, ReasoningEffort: tc.effort, BaseURL: tc.baseURL}}
 			req := &ChatRequest{Messages: []Message{{Role: RoleUser, Content: "Hi"}}}
 			if tc.hasTools {
 				req.Tools = tools
@@ -656,4 +661,68 @@ func TestOpenAIProvider_ChatStream_ReasoningEffortRetry(t *testing.T) {
 	assert.Equal(t, "done:", events[1])
 	require.Len(t, bodies, 2)
 	assert.Contains(t, bodies[1], `"reasoning_effort":"none"`)
+}
+
+// A retry the model refuses as well must not read like a first attempt, on
+// either path of either provider.
+func TestProvider_ReasoningEffortRetry_RefusedTwice(t *testing.T) {
+	refusesAlways := func(bodies *[]string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			*bodies = append(*bodies, string(body))
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(reasoningEffortRefusal))
+		}))
+	}
+	openAI := func(baseURL string) Provider {
+		return &openAIProvider{
+			config:     OpenAIConfig{APIKey: "k", Model: "gpt-6.2-sol", BaseURL: baseURL, ReasoningEffort: "high"},
+			httpClient: &http.Client{},
+		}
+	}
+	azure := func(baseURL string) Provider {
+		return &azureProvider{
+			config: AzureConfig{
+				APIKey:          "k",
+				Endpoint:        baseURL,
+				DeploymentName:  "gpt-6.2-sol",
+				APIVersion:      "2024-10-21",
+				ReasoningEffort: "high",
+			},
+			httpClient: &http.Client{},
+		}
+	}
+	chat := func(ctx context.Context, p Provider, req *ChatRequest) error {
+		_, err := p.Chat(ctx, req)
+		return err
+	}
+	chatStream := func(ctx context.Context, p Provider, req *ChatRequest) error {
+		return p.ChatStream(ctx, req, func(StreamEvent) error { return nil })
+	}
+	cases := []struct {
+		name     string
+		provider func(baseURL string) Provider
+		call     func(ctx context.Context, p Provider, req *ChatRequest) error
+	}{
+		{"OpenAI Chat", openAI, chat},
+		{"OpenAI ChatStream", openAI, chatStream},
+		{"Azure Chat", azure, chat},
+		{"Azure ChatStream", azure, chatStream},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var bodies []string
+			server := refusesAlways(&bodies)
+			defer server.Close()
+
+			err := tc.call(context.Background(), tc.provider(server.URL), &ChatRequest{
+				Messages: []Message{{Role: RoleUser, Content: "Hi"}},
+				Tools:    reasoningEffortTools(),
+			})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "after retry with reasoning_effort=none")
+			require.Len(t, bodies, 2)
+			assert.Contains(t, bodies[1], `"reasoning_effort":"none"`)
+		})
+	}
 }

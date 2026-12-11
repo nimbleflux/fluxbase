@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -209,8 +210,11 @@ func (p *openAIProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatRespo
 	// defaults unset configs to none for GPT-6 and later; this retry also
 	// covers an explicit effort the model rejects, and models the generation
 	// heuristic does not know. One attempt; structured-error match only.
+	retried := false
 	if reasoningEffortRetryEligible(openaiReq.ReasoningEffort, len(openaiReq.Tools) > 0, status, respBody) {
+		logReasoningEffortRetry(openaiReq.Model, openaiReq.ReasoningEffort)
 		openaiReq.ReasoningEffort = "none"
+		retried = true
 		retryResp, retryErr := p.postChatCompletions(ctx, &openaiReq)
 		if retryErr != nil {
 			return nil, retryErr
@@ -221,6 +225,10 @@ func (p *openAIProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatRespo
 			return nil, fmt.Errorf("failed to read response: %w", retryErr)
 		}
 		status, respBody = retryResp.StatusCode, retryBody
+	}
+	// A retry that was refused as well must not read like a first attempt.
+	if retried && status != http.StatusOK {
+		return nil, fmt.Errorf("openai returned status %d after retry with reasoning_effort=none: %s", status, string(respBody))
 	}
 
 	// Parse response
@@ -266,6 +274,7 @@ func (p *openAIProvider) ChatStream(ctx context.Context, req *ChatRequest, callb
 		// The model refuses function tools with the reasoning_effort we
 		// sent; its own error says "none" fixes it. Retry once and stream
 		// the retried response.
+		logReasoningEffortRetry(openaiReq.Model, openaiReq.ReasoningEffort)
 		openaiReq.ReasoningEffort = "none"
 		retryResp, retryErr := p.postChatCompletions(ctx, &openaiReq)
 		if retryErr != nil {
@@ -329,6 +338,16 @@ func reasoningEffortRetryEligible(effort string, hasTools bool, status int, body
 	return parsed.Error.Type == "invalid_request_error" && parsed.Error.Param == "reasoning_effort"
 }
 
+// logReasoningEffortRetry records that a configured reasoning effort was not
+// used: the model refused it for function tools, and the request is sent once
+// more with "none".
+func logReasoningEffortRetry(model, effort string) {
+	log.Warn().
+		Str("model", model).
+		Str("reasoning_effort", effort).
+		Msg("Model refused function tools with this reasoning_effort; retrying once with none")
+}
+
 // buildRequest converts our ChatRequest to OpenAI format
 func (p *openAIProvider) buildRequest(req *ChatRequest) openAIRequest {
 	// Use request model or fall back to provider default
@@ -388,12 +407,16 @@ func (p *openAIProvider) buildRequest(req *ChatRequest) openAIRequest {
 
 	// Models that reason by default (GPT-6 and later) refuse function tools
 	// with any reasoning_effort but "none" on Chat Completions — the API's
-	// own error says to set it. When no effort is configured and the request
-	// carries tools, default to "none" so the turn works out of the box. An
-	// explicit effort always wins; earlier generations keep their default,
-	// which Chat Completions still accepts alongside tools.
+	// own error says to set it. When no effort is configured, the request
+	// carries tools and the provider points at OpenAI's own API, default to
+	// "none" so the turn works out of the box. An explicit effort always
+	// wins; earlier generations keep their default, which Chat Completions
+	// still accepts alongside tools. An OpenAI-compatible endpoint gets no
+	// default: it shares the model's name, not necessarily its behaviour,
+	// and the retry in Chat and ChatStream heals a refusal if the endpoint
+	// answers with OpenAI's error.
 	effort := p.config.ReasoningEffort
-	if effort == "" && len(tools) > 0 {
+	if effort == "" && len(tools) > 0 && p.servesOpenAI() {
 		if major, ok := gptGeneration(strings.ToLower(model)); ok && major >= 6 {
 			effort = "none"
 		}
@@ -470,6 +493,18 @@ func supportsTemperature(model string) bool {
 
 	// All other models support temperature
 	return true
+}
+
+// servesOpenAI reports whether requests go to OpenAI's own API, the one
+// endpoint whose behaviour the GPT-6 reasoning-effort default encodes. An
+// OpenAI-compatible service may host a model with a GPT-6 name without
+// sharing the refusal, or reject the parameter outright.
+func (p *openAIProvider) servesOpenAI() bool {
+	if p.config.BaseURL == "" {
+		return true
+	}
+	u, err := url.Parse(p.config.BaseURL)
+	return err == nil && strings.EqualFold(u.Hostname(), "api.openai.com")
 }
 
 // gptGeneration reports the generation number of a GPT model name ("gpt-5.1"

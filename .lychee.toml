@@ -79,15 +79,20 @@ include_fragments = "none"
 user_agent = "Mozilla/5.0 (compatible; lychee-link-checker)"
 
 # Exclude files matching these patterns
+# lychee treats each value as an unanchored regular expression, so anchor
+# it to a path segment: a bare "dist/api/" would also skip dist/api/http/.
 exclude_path = [
-  # Exclude the auto-generated API docs (TypeDoc + Dokka output): thousands of
-  # internal links that mirror the live site. Bulk-checking them against the
-  # edge intermittently drops connections (Cloudflare), which failed the job
-  # on links nobody wrote — the failures moved to a different random subset
-  # on every re-run while every URL verified live by hand.
-  "dist/api/",
+  # Exclude the auto-generated SDK reference trees (sdk, sdk-kotlin,
+  # sdk-next, sdk-react, sdk-svelte, sdk-vue): thousands of internal links
+  # that mirror the live site. Bulk-checking them against the edge
+  # intermittently drops connections (Cloudflare), which failed the job on
+  # links nobody wrote — the failures moved to a different random subset on
+  # every re-run while every URL verified live by hand.
+  # The hand-written HTTP and GraphQL reference under dist/api/http stays
+  # checked.
+  "(^|/)dist/api/sdk",
   # Generated sitemap: every URL on the site, same bulk-check problem.
-  "dist/sitemap",
+  "(^|/)dist/sitemap",
 ]
 
 # Cache results to speed up subsequent runs

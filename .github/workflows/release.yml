@@ -1032,7 +1032,10 @@ jobs:
 
   publish-docker-arch:
     name: Build Docker Image (${{ matrix.flavor }} / ${{ matrix.arch }})
-    needs: get-version
+    # Every job that publishes waits for Pre-release Validation, like
+    # create-release does: a dispatch while CI is pending or red publishes
+    # nothing.
+    needs: [get-version, pre-release-checks]
     if: inputs.publish_docker
     # packages: write → GHCR push; id-token: write → cosign keyless signing
     permissions:
@@ -1213,7 +1216,7 @@ jobs:
 
   publish-docs-image:
     name: Build and Push Documentation Image
-    needs: get-version
+    needs: [get-version, pre-release-checks]
     runs-on: ubuntu-latest
     if: inputs.publish_docs
     # packages: write → GHCR push; id-token: write → cosign keyless signing
@@ -1302,7 +1305,7 @@ jobs:
 
   publish-npm-sdk:
     name: Publish TypeScript SDK to NPM
-    needs: get-version
+    needs: [get-version, pre-release-checks]
     runs-on: ubuntu-latest
     if: inputs.publish_npm_sdk
     # Trusted publishing (npm OIDC): the job's OIDC token is exchanged for a
@@ -1368,7 +1371,7 @@ jobs:
 
   publish-npm-sdk-react:
     name: Publish React SDK to NPM
-    needs: get-version
+    needs: [get-version, pre-release-checks]
     runs-on: ubuntu-latest
     if: inputs.publish_npm_sdk
     # Trusted publishing (npm OIDC): the job's OIDC token is exchanged for a
@@ -1443,7 +1446,7 @@ jobs:
 
   publish-npm-sdk-svelte:
     name: Publish Svelte SDK to NPM
-    needs: get-version
+    needs: [get-version, pre-release-checks]
     runs-on: ubuntu-latest
     if: inputs.publish_npm_sdk
     # Trusted publishing (npm OIDC): the job's OIDC token is exchanged for a
@@ -1518,7 +1521,7 @@ jobs:
 
   publish-npm-sdk-next:
     name: Publish Next.js SDK to NPM
-    needs: get-version
+    needs: [get-version, pre-release-checks]
     runs-on: ubuntu-latest
     if: inputs.publish_npm_sdk
     # Trusted publishing (npm OIDC): the job's OIDC token is exchanged for a
@@ -1593,7 +1596,7 @@ jobs:
 
   publish-npm-sdk-vue:
     name: Publish Vue SDK to NPM
-    needs: get-version
+    needs: [get-version, pre-release-checks]
     runs-on: ubuntu-latest
     if: inputs.publish_npm_sdk
     # Trusted publishing (npm OIDC): the job's OIDC token is exchanged for a
@@ -1668,7 +1671,7 @@ jobs:
 
   publish-kotlin-sdk:
     name: Publish Kotlin SDK to GitHub Packages
-    needs: get-version
+    needs: [get-version, pre-release-checks]
     runs-on: ubuntu-latest
     if: inputs.publish_kotlin_sdk
     permissions:
@@ -1725,7 +1728,7 @@ jobs:
 
   publish-go-module:
     name: Publish Go Module
-    needs: get-version
+    needs: [get-version, pre-release-checks]
     runs-on: ubuntu-latest
     if: inputs.publish_go_module && !inputs.dry_run
     steps:
@@ -1751,6 +1754,7 @@ jobs:
     needs:
       [
         get-version,
+        pre-release-checks,
         update-version-files,
         publish-postgres-manifests,
         update-postgres-version,
@@ -1760,10 +1764,14 @@ jobs:
     permissions:
       contents: write
       packages: write
-    # Publish Helm chart for all releases (stable and RC) unless disabled in workflow_dispatch
+    # Publish Helm chart for all releases (stable and RC) unless disabled in workflow_dispatch.
+    # always() keeps it running when an optional upstream job was skipped, so
+    # a failed Pre-release Validation has to be checked here too: that failure
+    # skips the same jobs, and the chart must not go out for a refused release.
     if: |
       always() &&
       inputs.publish_helm &&
+      needs.pre-release-checks.result == 'success' &&
       (needs.update-version-files.result == 'success' || needs.update-version-files.result == 'skipped') &&
       (needs.publish-postgres-manifests.result == 'success' || needs.publish-postgres-manifests.result == 'skipped') &&
       (needs.update-postgres-version.result == 'success' || needs.update-postgres-version.result == 'skipped')
@@ -1887,7 +1895,7 @@ jobs:
 
   publish-postgres-amd64:
     name: Build Postgres Image (AMD64)
-    needs: [get-version, get-postgres-versions]
+    needs: [get-version, get-postgres-versions, pre-release-checks]
     if: inputs.publish_postgres && !inputs.dry_run
     runs-on: ubuntu-latest
     # packages: write → GHCR push; id-token: write → cosign keyless signing
@@ -1938,7 +1946,7 @@ jobs:
 
   publish-postgres-arm64:
     name: Build Postgres Image (ARM64)
-    needs: [get-version, get-postgres-versions]
+    needs: [get-version, get-postgres-versions, pre-release-checks]
     if: inputs.publish_postgres && !inputs.dry_run
     runs-on: ubuntu-26.04-arm
     # packages: write → GHCR push; id-token: write → cosign keyless signing

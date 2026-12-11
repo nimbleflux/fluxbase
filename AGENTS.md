@@ -174,6 +174,7 @@ Server initialization uses a module-based dependency injection system:
 **RPC/Procedures:**
 
 - `internal/rpc/service.go` - Procedure execution
+- `internal/rpc/storage.go` - Execution records. `ReapInterruptedExecutions` fails pending/running rows left behind by a previous process; the RPC module's `Init` calls it at boot (best-effort, 60 s grace window)
 - `internal/api/rpc_handler.go` - RPC HTTP handlers
 
 **Webhooks:**
@@ -199,7 +200,7 @@ Server initialization uses a module-based dependency injection system:
 - `internal/ai/knowledge_base.go` - Core data models (incl. per-KB `EntityExtractionEnabled` toggle)
 - `internal/ai/knowledge_base_storage.go` - Storage operations
 - `internal/ai/provider_anthropic.go` - Native Anthropic Claude provider with explicit `cache_control` prompt caching; supports `tool_choice` (`auto`/`any`/`tool`)
-- `internal/ai/provider_openai.go` - OpenAI/Azure provider (parses `prompt_tokens_details.cached_tokens` from automatic prefix caching)
+- `internal/ai/provider_openai.go` - OpenAI/Azure provider (parses `prompt_tokens_details.cached_tokens` from automatic prefix caching). Sends `reasoning_effort` when configured; defaults to `none` for GPT-6-and-later models that carry tools on OpenAI's own API (`provider_azure.go`: for deployments named like a GPT-6 model), and retries a request once with `none` when the model refuses the effort for function tools
 - `internal/ai/chat_handler_message.go` - Turns assemble a static system message + dynamic context message (user ID, time, RAG) so the static prefix is byte-stable across turns for caching. Branches on `ReasoningMode`: `"supervisor"` (default) delegates to the multi-agent graph in `chat_handler_supervisor.go`; `"react"`/`"strict"`/`"none"` use the legacy ReAct loop.
 - `internal/ai/chat_handler_supervisor.go` - `runSupervisorTurn` builds the `AgentDeps` bundle, runs the supervisor graph, streams the final response, and falls back to the legacy ReAct loop on any graph error.
 - `internal/ai/chat_handler_tools.go` - `execute_sql` / MCP tool execution; both paths emit `query_result` events for parity

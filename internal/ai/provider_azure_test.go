@@ -491,3 +491,45 @@ func TestAzureProvider_ReasoningEffortRetry(t *testing.T) {
 	require.Len(t, bodies, 2)
 	assert.Contains(t, bodies[1], `"reasoning_effort":"none"`)
 }
+
+func TestAzureProvider_ChatStream_ReasoningEffortRetry(t *testing.T) {
+	var bodies []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(body))
+		if len(bodies) == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(reasoningEffortRefusal))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n"))
+	}))
+	defer server.Close()
+
+	provider := &azureProvider{
+		config: AzureConfig{
+			APIKey:          "k",
+			Endpoint:        server.URL,
+			DeploymentName:  "gpt-6.2-sol",
+			APIVersion:      "2024-10-21",
+			ReasoningEffort: "medium",
+		},
+		httpClient: &http.Client{},
+	}
+	var events []string
+	err := provider.ChatStream(context.Background(), &ChatRequest{
+		Messages: []Message{{Role: RoleUser, Content: "Hi"}},
+		Tools:    reasoningEffortTools(),
+	}, func(ev StreamEvent) error {
+		events = append(events, ev.Type+":"+ev.Delta)
+		return nil
+	})
+	require.NoError(t, err)
+	// content delta, then the done event [DONE] produces
+	require.Len(t, events, 2)
+	assert.Equal(t, "content:ok", events[0])
+	assert.Equal(t, "done:", events[1])
+	require.Len(t, bodies, 2)
+	assert.Contains(t, bodies[1], `"reasoning_effort":"none"`)
+}

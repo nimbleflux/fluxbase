@@ -475,23 +475,29 @@ func normalizeConfig(config map[string]any) map[string]string {
 	return normalized
 }
 
+// maskedConfigKey is the config key the API returns masked (see the handlers
+// that mask it before responding), so a client cannot echo its stored value
+// back: arriving empty, it keeps the stored value. Every other key is returned
+// in clear, so an empty value for it is a real clear.
+const maskedConfigKey = "api_key"
+
 // mergeProviderConfig applies the config of an update request to a provider's
 // stored config. A key that arrives with a value replaces the stored one; a
 // key that arrives empty is removed, so an optional setting such as
-// reasoning_effort can be unset again. A secret that arrives empty keeps its
-// stored value, and the masked api_key the dashboard echoes back is ignored.
+// reasoning_effort can be unset again. The masked key is the exception: empty
+// or masked, it keeps its stored value.
 func mergeProviderConfig(stored map[string]string, incoming map[string]any) map[string]string {
 	if stored == nil {
 		stored = make(map[string]string)
 	}
 	for k, v := range incoming {
-		if !isSecretConfigKey(k) && (v == nil || v == "") {
+		if k != maskedConfigKey && (v == nil || v == "") {
 			delete(stored, k)
 		}
 	}
 	for k, v := range normalizeConfig(incoming) {
 		// Skip masked api_key - keep existing value
-		if k == "api_key" && v == "***masked***" {
+		if k == maskedConfigKey && v == "***masked***" {
 			continue
 		}
 		stored[k] = v

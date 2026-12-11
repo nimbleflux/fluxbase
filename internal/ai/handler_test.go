@@ -1171,6 +1171,18 @@ func TestMergeProviderConfig(t *testing.T) {
 		assert.Equal(t, map[string]string{"model": "gpt-4.1"}, got)
 	})
 
+	t.Run("removes a key whose name merely looks like a secret's", func(t *testing.T) {
+		stored := map[string]string{"model": "gpt-4.1", "max_tokens": "4096"}
+		got := mergeProviderConfig(stored, map[string]any{"max_tokens": ""})
+		assert.Equal(t, map[string]string{"model": "gpt-4.1"}, got)
+	})
+
+	t.Run("removes a setting that arrives null", func(t *testing.T) {
+		stored := map[string]string{"model": "gpt-4.1", "reasoning_effort": "none"}
+		got := mergeProviderConfig(stored, map[string]any{"model": "gpt-4.1", "reasoning_effort": nil})
+		assert.Equal(t, map[string]string{"model": "gpt-4.1"}, got)
+	})
+
 	t.Run("keeps a secret that arrives empty", func(t *testing.T) {
 		stored := map[string]string{"api_key": "sk-old", "model": "gpt-4.1"}
 		got := mergeProviderConfig(stored, map[string]any{"api_key": "", "model": "gpt-4.1-mini"})

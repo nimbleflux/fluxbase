@@ -786,8 +786,10 @@ sent as the API's `reasoning_effort`. When it is unset and the request carries
 function tools, Fluxbase defaults GPT-6-and-later models to `none`: those
 models refuse tools while they reason (table below), so `none` is the only
 value that works for them on Chat Completions. An explicit setting always
-wins, and requests without tools keep the provider's default. In the dashboard
-it is the **Reasoning Effort** select of the provider dialog.
+wins, and requests without tools keep the provider's default. An OpenAI
+provider with a custom `base_url` sends nothing unless the effort is set: such
+a service shares the model's name, not necessarily its behaviour. In the
+dashboard it is the **Reasoning Effort** select of the provider dialog.
 
 ```typescript
 // Set it when creating a provider
@@ -811,11 +813,12 @@ Which value a model accepts is the provider's to answer; Fluxbase forwards
 what was configured. For OpenAI's models that reason by default it decides
 whether a chatbot can call tools at all:
 
-| Models                     | Function calls on Chat Completions                                                             | Setting to use                              |
-| -------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------- |
-| GPT‑5.5 and earlier        | Work as before                                                                                 | leave unset                                 |
-| GPT‑6.1 Terra, GPT‑6 Luna  | Rejected while the model reasons; `none` turns reasoning off                                   | `none`                                      |
-| GPT‑6.2 Astra, GPT‑6.2 Sol | Require the Responses API, which Fluxbase's OpenAI provider does not speak; `none` is rejected | usable only for chatbots that call no tools |
+| Models                     | Function calls on Chat Completions                                                                      | Setting to use                                               |
+| -------------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| GPT‑5.5 and earlier        | Work as before                                                                                          | leave unset                                                  |
+| GPT‑5.6                    | No default is applied; if the model refuses tools while it reasons, the single retry below sends `none` | leave unset, or set `none` to skip the refused first request |
+| GPT‑6.1 Terra, GPT‑6 Luna  | Rejected while the model reasons; `none` turns reasoning off                                            | `none`                                                       |
+| GPT‑6.2 Astra, GPT‑6.2 Sol | Require the Responses API, which Fluxbase's OpenAI provider does not speak; `none` is rejected          | usable only for chatbots that call no tools                  |
 
 A chatbot that calls tools (SQL, RPC, functions, web search) on a model from
 the last row fails every turn with `Function tools with reasoning_effort are
@@ -936,9 +939,9 @@ Restrict database operations to prevent data modification:
 **"Error generating response" (`STREAM_ERROR`):**
 
 - The provider refused the request or failed while answering
-- Instance admins get the provider's message as `detail` on the error event
-  and in the server log under `Chat stream error`; other users get the
-  generic text only
+- Instance admins get the provider's message as `detail` on the error event,
+  shown by the dashboard's chatbot test dialog, and in the server log under
+  `Chat stream error`; other users get the generic text only
 - Common causes are an account without credits (HTTP 429) and a model that
   will not call functions as configured (HTTP 400)
 
@@ -948,8 +951,9 @@ Restrict database operations to prevent data modification:
   Completions while it does
 - This usually fixes itself: with no effort configured Fluxbase sends `none`
   by default for GPT-6-and-later models that carry tools, and an explicit
-  effort the model refuses for tools is retried once with `none`. If you
-  still see the error, check the provider's `reasoning_effort` setting; see
+  effort the model refuses for tools is retried once with `none`. A provider
+  with a custom `base_url` gets no default, only the retry. If you still see
+  the error, check the provider's `reasoning_effort` setting; see
   [Reasoning effort](#reasoning-effort-openai-and-azure-openai)
 - GPT‑6.2 Astra and GPT‑6.2 Sol reject `none` and need the Responses API for
   tool calls, so they cannot run a chatbot that calls tools
