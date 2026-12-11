@@ -742,6 +742,41 @@ func (s *Storage) UpdateExecution(ctx context.Context, exec *Execution) error {
 	return nil
 }
 
+// ReapInterruptedExecutions marks executions still pending/running when the
+// server starts as failed.
+//
+// RPC executions run in-process (async: a goroutine; sync: the request
+// goroutine). When the process dies mid-execution — restart, crash, node
+// reboot — nothing ever completes or fails that row again, and it shows as
+// "running" forever (seen in production after a node reboot: an async
+// execution stuck in running for days). The grace window protects rows
+// another replica may have just created; on a single replica, rows older
+// than the grace window at boot cannot belong to this process.
+func (s *Storage) ReapInterruptedExecutions(ctx context.Context, grace time.Duration) (int64, error) {
+	query := `
+		UPDATE rpc.executions SET
+			status = 'failed',
+			error_message = 'Interrupted: this execution was pending or running when the server started; in-process executions cannot survive a restart',
+			completed_at = now()
+		WHERE status IN ('pending', 'running')
+		  AND COALESCE(started_at, created_at) < now() - $1
+	`
+
+	var rows int64
+	err := s.WithTenant(ctx, func(tx pgx.Tx) error {
+		tag, execErr := tx.Exec(ctx, query, grace)
+		if execErr != nil {
+			return execErr
+		}
+		rows = tag.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("failed to reap interrupted executions: %w", err)
+	}
+	return rows, nil
+}
+
 // CancelExecution cancels a pending or running execution
 func (s *Storage) CancelExecution(ctx context.Context, id string) error {
 	query := `

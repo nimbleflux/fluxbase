@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"time"
 
 	"github.com/rs/zerolog/log"
 
@@ -30,6 +31,17 @@ func (m *RPCModule) Init(ctx context.Context, registry *ServiceRegistry) error {
 	loggingService := GetService[*logging.Service](registry)
 
 	rpcStorage := rpc.NewStorage(db)
+
+	// RPC executions run in-process; rows left pending/running by a previous
+	// process (restart, crash, node reboot) would show as running forever.
+	// Reap them at boot — best-effort: a reaper failure must not block RPC
+	// startup. The grace window spares rows another replica just created.
+	if reaped, err := rpcStorage.ReapInterruptedExecutions(ctx, 60*time.Second); err != nil {
+		log.Error().Err(err).Msg("Failed to reap interrupted RPC executions")
+	} else if reaped > 0 {
+		log.Warn().Int64("count", reaped).Msg("Reaped RPC executions left pending/running by a previous process")
+	}
+
 	rpcLoader := rpc.NewLoader(cfg.RPC.ProceduresDir)
 	rpcMetrics := observability.NewMetrics()
 	rpcHandler := rpc.NewHandler(db, rpcStorage, rpcLoader, rpcMetrics, &cfg.RPC, authService, loggingService, cfg)
