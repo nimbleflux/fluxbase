@@ -48,6 +48,10 @@ exclude = [
   # AI assistant links (require auth, return 403)
   "chatgpt\\.com",
   "claude\\.ai",
+
+  # Azure portal: a valid link in the OAuth guide, but from CI runners its
+  # edge now and then answers the checker with 403, through every retry
+  "portal\\.azure\\.com",
 ]
 
 # Accept these status codes as valid
