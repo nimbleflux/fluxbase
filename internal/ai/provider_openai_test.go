@@ -422,3 +422,74 @@ func TestOpenAIError_Struct(t *testing.T) {
 		assert.Equal(t, "invalid_api_key", resp.Error.Code)
 	})
 }
+
+func TestOpenAIProvider_ReasoningEffort(t *testing.T) {
+	req := &ChatRequest{
+		Messages:    []Message{{Role: RoleUser, Content: "Hi"}},
+		Temperature: 0.7,
+	}
+
+	t.Run("is sent when configured", func(t *testing.T) {
+		provider := &openAIProvider{config: OpenAIConfig{Model: "gpt-6.1-terra", ReasoningEffort: "none"}}
+		data, err := json.Marshal(provider.buildRequest(req))
+		require.NoError(t, err)
+		assert.Contains(t, string(data), `"reasoning_effort":"none"`)
+	})
+
+	t.Run("is omitted when not configured", func(t *testing.T) {
+		provider := &openAIProvider{config: OpenAIConfig{Model: "gpt-6.1-terra"}}
+		data, err := json.Marshal(provider.buildRequest(req))
+		require.NoError(t, err)
+		assert.NotContains(t, string(data), "reasoning_effort")
+	})
+
+	t.Run("is read from the provider config and tidied", func(t *testing.T) {
+		provider, err := NewOpenAIProvider(ProviderConfig{
+			Name:  "openai-main",
+			Type:  ProviderTypeOpenAI,
+			Model: "gpt-6.1-terra",
+			Config: map[string]string{
+				"api_key":          "test-key",
+				"reasoning_effort": " Low ",
+			},
+		})
+		require.NoError(t, err)
+		openai, ok := provider.(*openAIProvider)
+		require.True(t, ok)
+		assert.Equal(t, "low", openai.config.ReasoningEffort)
+	})
+
+	t.Run("a GPT-6 request carries neither temperature nor the legacy token limit", func(t *testing.T) {
+		provider := &openAIProvider{config: OpenAIConfig{Model: "gpt-6.2-sol"}}
+		req := &ChatRequest{
+			Messages:  []Message{{Role: RoleUser, Content: "Hi"}},
+			MaxTokens: 4096,
+		}
+		data, err := json.Marshal(provider.buildRequest(req))
+		require.NoError(t, err)
+		assert.NotContains(t, string(data), "temperature")
+		assert.Contains(t, string(data), `"max_completion_tokens":4096`)
+	})
+}
+
+func TestSupportsTemperature(t *testing.T) {
+	cases := []struct {
+		model     string
+		supported bool
+	}{
+		{"gpt-4o", true},
+		{"gpt-4.1", true},
+		{"chatgpt-4o-latest", true},
+		{"claude-sonnet-4-5", true},
+		{"o3-mini", false},
+		{"gpt-5", false},
+		{"gpt-5.1-codex", false},
+		{"gpt-6-astra", false},
+		{"GPT-6.2-Sol", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.model, func(t *testing.T) {
+			assert.Equal(t, tc.supported, supportsTemperature(tc.model))
+		})
+	}
+}

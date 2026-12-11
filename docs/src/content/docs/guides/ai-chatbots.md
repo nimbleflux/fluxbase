@@ -760,6 +760,50 @@ await client.admin.ai.setDefaultProvider("provider-id");
 await client.admin.ai.deleteProvider("provider-id");
 ```
 
+#### Reasoning effort (OpenAI and Azure OpenAI)
+
+OpenAI and Azure OpenAI providers take an optional `reasoning_effort`. It is
+sent as the API's `reasoning_effort` and omitted when unset, so the provider's
+default applies. In the dashboard it is the **Reasoning Effort** select of the
+provider dialog.
+
+```typescript
+// Set it when creating a provider
+await client.admin.ai.createProvider({
+  name: "openai-main",
+  provider_type: "openai",
+  config: {
+    api_key: "sk-...",
+    model: "gpt-6.1-terra",
+    reasoning_effort: "none",
+  },
+});
+
+// Change it, or clear it, later: an empty value removes the setting
+await client.admin.ai.updateProvider("provider-id", {
+  config: { reasoning_effort: "" },
+});
+```
+
+Which value a model accepts is the provider's to answer; Fluxbase forwards
+what was configured. For OpenAI's models that reason by default it decides
+whether a chatbot can call tools at all:
+
+| Models | Function calls on Chat Completions | Setting to use |
+| --- | --- | --- |
+| GPT‑5.5 and earlier | Work as before | leave unset |
+| GPT‑6.1 Terra, GPT‑6 Luna | Rejected while the model reasons; `none` turns reasoning off | `none` |
+| GPT‑6.2 Astra, GPT‑6.2 Sol | Require the Responses API, which Fluxbase's OpenAI provider does not speak; `none` is rejected | usable only for chatbots that call no tools |
+
+A chatbot that calls tools (SQL, RPC, functions, web search) on a model from
+the last row fails every turn with `Function tools with reasoning_effort are
+not supported for <model> in /v1/chat/completions`. The same setting reaches
+Azure OpenAI deployments of those models. Anthropic and Ollama providers have
+no such parameter.
+
+Fluxbase leaves `temperature` out of requests to GPT‑5 and later models, which
+OpenAI rejects there.
+
 ## Security & Best Practices
 
 ### Authentication
@@ -860,6 +904,15 @@ Restrict database operations to prevent data modification:
 - Verify API key is correct
 - Check provider is enabled
 - Ensure API key has sufficient credits/quota
+
+**"Function tools with reasoning_effort are not supported for \<model\> in /v1/chat/completions":**
+
+- The OpenAI model reasons by default and will not call functions on Chat
+  Completions while it does
+- Set the provider's `reasoning_effort` to `none` for GPT‑6.1 Terra and GPT‑6
+  Luna; see [Reasoning effort](#reasoning-effort-openai-and-azure-openai)
+- GPT‑6.2 Astra and GPT‑6.2 Sol reject `none` and need the Responses API for
+  tool calls, so they cannot run a chatbot that calls tools
 
 ### Query Execution Errors
 
