@@ -475,6 +475,30 @@ func normalizeConfig(config map[string]any) map[string]string {
 	return normalized
 }
 
+// mergeProviderConfig applies the config of an update request to a provider's
+// stored config. A key that arrives with a value replaces the stored one; a
+// key that arrives empty is removed, so an optional setting such as
+// reasoning_effort can be unset again. A secret that arrives empty keeps its
+// stored value, and the masked api_key the dashboard echoes back is ignored.
+func mergeProviderConfig(stored map[string]string, incoming map[string]any) map[string]string {
+	if stored == nil {
+		stored = make(map[string]string)
+	}
+	for k, v := range incoming {
+		if !isSecretConfigKey(k) && (v == nil || v == "") {
+			delete(stored, k)
+		}
+	}
+	for k, v := range normalizeConfig(incoming) {
+		// Skip masked api_key - keep existing value
+		if k == "api_key" && v == "***masked***" {
+			continue
+		}
+		stored[k] = v
+	}
+	return stored
+}
+
 // CreateProvider creates a new AI provider
 // POST /api/v1/admin/ai/providers
 func (h *Handler) CreateProvider(c fiber.Ctx) error {
@@ -724,18 +748,7 @@ func (h *Handler) UpdateProvider(c fiber.Ctx) error {
 		provider.DisplayName = *req.DisplayName
 	}
 	if req.Config != nil {
-		// Normalize and merge config - only update fields that are provided
-		normalizedConfig := normalizeConfig(req.Config)
-		if provider.Config == nil {
-			provider.Config = make(map[string]string)
-		}
-		for k, v := range normalizedConfig {
-			// Skip masked api_key - keep existing value
-			if k == "api_key" && v == "***masked***" {
-				continue
-			}
-			provider.Config[k] = v
-		}
+		provider.Config = mergeProviderConfig(provider.Config, req.Config)
 	}
 	if req.Enabled != nil {
 		provider.Enabled = *req.Enabled

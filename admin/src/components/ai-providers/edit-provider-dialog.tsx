@@ -14,6 +14,15 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ReasoningEffortSelect } from "./reasoning-effort-select";
+
+// Config keys this dialog edits itself; every other stored key is echoed back.
+const EDITED_CONFIG_KEYS = new Set([
+  "api_key",
+  "model",
+  "base_url",
+  "reasoning_effort",
+]);
 
 interface EditProviderDialogProps {
   open: boolean;
@@ -34,6 +43,10 @@ export function EditProviderDialog({
   );
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState(() => provider?.config?.model || "");
+  const [reasoningEffort, setReasoningEffort] = useState(() => {
+    const stored = provider?.config?.reasoning_effort;
+    return typeof stored === "string" ? stored : "";
+  });
   const [embeddingModel, setEmbeddingModel] = useState(
     () => provider?.embedding_model || "",
   );
@@ -48,8 +61,14 @@ export function EditProviderDialog({
       if (provider.provider_type === "ollama" && provider.config?.base_url) {
         config.base_url = provider.config.base_url;
       }
+      const storedEffort = provider.config?.reasoning_effort;
+      const previousEffort = typeof storedEffort === "string" ? storedEffort : "";
+      if (reasoningEffort !== previousEffort) {
+        // An empty value clears a stored effort.
+        config.reasoning_effort = reasoningEffort;
+      }
       Object.keys(provider.config || {}).forEach((key) => {
-        if (key !== "api_key" && key !== "model" && key !== "base_url") {
+        if (!EDITED_CONFIG_KEYS.has(key)) {
           config[key] = provider.config![key];
         }
       });
@@ -131,6 +150,15 @@ export function EditProviderDialog({
               onChange={(e) => setModel(e.target.value)}
             />
           </div>
+
+          {(provider.provider_type === "openai" ||
+            provider.provider_type === "azure") && (
+            <ReasoningEffortSelect
+              id="edit-reasoning-effort"
+              value={reasoningEffort}
+              onValueChange={setReasoningEffort}
+            />
+          )}
 
           <div>
             <Label htmlFor="edit-embedding-model">Embedding Model</Label>

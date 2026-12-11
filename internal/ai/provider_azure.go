@@ -176,6 +176,7 @@ type azureRequest struct {
 	StreamOptions     *azureStreamOptions `json:"stream_options,omitempty"`
 	ToolChoice        interface{}         `json:"tool_choice,omitempty"`
 	ParallelToolCalls *bool               `json:"parallel_tool_calls,omitempty"`
+	ReasoningEffort   string              `json:"reasoning_effort,omitempty"`
 }
 
 // azureStreamOptions configures streaming behavior
@@ -241,6 +242,7 @@ func (p *azureProvider) buildRequest(req *ChatRequest) azureRequest {
 		Temperature:       req.Temperature,
 		ToolChoice:        req.ToolChoice,
 		ParallelToolCalls: parallelToolCalls,
+		ReasoningEffort:   p.config.ReasoningEffort,
 	}
 }
 
