@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -414,4 +415,79 @@ func TestAzureProvider_ReasoningEffort(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, "none", azure.config.ReasoningEffort)
 	})
+}
+
+func TestAzureProvider_ReasoningEffortDefault(t *testing.T) {
+	tools := []Tool{{
+		Type:     "function",
+		Function: ToolFunction{Name: "search", Description: "d", Parameters: map[string]interface{}{}},
+	}}
+	cases := []struct {
+		name     string
+		depl     string
+		effort   string
+		hasTools bool
+		want     string
+	}{
+		{"a deployment named like a GPT-6 model defaults to none", "gpt-6-terra", "", true, "none"},
+		{"an arbitrary deployment name gets no default", "prod-assistant", "", true, ""},
+		{"an explicit effort wins over the default", "gpt-6-terra", "high", true, "high"},
+		{"a GPT-5 deployment keeps its default", "gpt-5.2", "", true, ""},
+		{"tools absent keeps the default empty", "gpt-6-terra", "", false, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := &azureProvider{config: AzureConfig{DeploymentName: tc.depl, ReasoningEffort: tc.effort}}
+			req := &ChatRequest{Messages: []Message{{Role: RoleUser, Content: "Hi"}}}
+			if tc.hasTools {
+				req.Tools = tools
+			}
+			assert.Equal(t, tc.want, provider.buildRequest(req).ReasoningEffort)
+		})
+	}
+}
+
+func TestAzureProvider_ReasoningEffortRetry(t *testing.T) {
+	var bodies []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(body))
+		if len(bodies) == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(reasoningEffortRefusal))
+			return
+		}
+		response := openAIResponse{
+			ID:    "chatcmpl-retry",
+			Model: "gpt-6.2-sol",
+			Choices: []openAIChoice{{
+				Index:        0,
+				Message:      openAIMessage{Role: "assistant", Content: "ok"},
+				FinishReason: "stop",
+			}},
+			Usage: &openAIUsage{PromptTokens: 1, CompletionTokens: 1, TotalTokens: 2},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		require.NoError(t, json.NewEncoder(w).Encode(response))
+	}))
+	defer server.Close()
+
+	provider := &azureProvider{
+		config: AzureConfig{
+			APIKey:          "k",
+			Endpoint:        server.URL,
+			DeploymentName:  "gpt-6.2-sol",
+			APIVersion:      "2024-10-21",
+			ReasoningEffort: "high",
+		},
+		httpClient: &http.Client{},
+	}
+	resp, err := provider.Chat(context.Background(), &ChatRequest{
+		Messages: []Message{{Role: RoleUser, Content: "Hi"}},
+		Tools:    reasoningEffortTools(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "ok", resp.Choices[0].Message.Content)
+	require.Len(t, bodies, 2)
+	assert.Contains(t, bodies[1], `"reasoning_effort":"none"`)
 }

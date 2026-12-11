@@ -100,14 +100,14 @@ chat.sendMessage(conversationId, "Show me the top 10 users by order count");
 
 The chat client provides several event callbacks:
 
-| Callback        | Description                  | Parameters                                                                                                    |
-| --------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `onEvent`       | All events (general handler) | `(event: AIChatEvent) => void`                                                                                |
-| `onContent`     | Streaming content chunks     | `(delta: string, conversationId: string) => void`                                                             |
-| `onProgress`    | Progress updates             | `(step: string, message: string, conversationId: string) => void`                                             |
-| `onQueryResult` | SQL query results            | `(query, summary, rowCount, data, conversationId) => void`                                                    |
-| `onDone`        | Message completion           | `(usage: AIUsageStats \| undefined, conversationId) => void`                                                  |
-| `onError`       | Error events                 | `(error: string, code: string \| undefined, conversationId: string \| undefined, detail?: string) => void`    |
+| Callback        | Description                  | Parameters                                                                                                 |
+| --------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `onEvent`       | All events (general handler) | `(event: AIChatEvent) => void`                                                                             |
+| `onContent`     | Streaming content chunks     | `(delta: string, conversationId: string) => void`                                                          |
+| `onProgress`    | Progress updates             | `(step: string, message: string, conversationId: string) => void`                                          |
+| `onQueryResult` | SQL query results            | `(query, summary, rowCount, data, conversationId) => void`                                                 |
+| `onDone`        | Message completion           | `(usage: AIUsageStats \| undefined, conversationId) => void`                                               |
+| `onError`       | Error events                 | `(error: string, code: string \| undefined, conversationId: string \| undefined, detail?: string) => void` |
 
 An error event carries a generic `error` and a `code`. When the request failed
 on the server's side (`STREAM_ERROR`, `PROVIDER_ERROR`), instance admins also
@@ -782,9 +782,12 @@ await client.admin.ai.deleteProvider("provider-id");
 #### Reasoning effort (OpenAI and Azure OpenAI)
 
 OpenAI and Azure OpenAI providers take an optional `reasoning_effort`. It is
-sent as the API's `reasoning_effort` and omitted when unset, so the provider's
-default applies. In the dashboard it is the **Reasoning Effort** select of the
-provider dialog.
+sent as the API's `reasoning_effort`. When it is unset and the request carries
+function tools, Fluxbase defaults GPT-6-and-later models to `none`: those
+models refuse tools while they reason (table below), so `none` is the only
+value that works for them on Chat Completions. An explicit setting always
+wins, and requests without tools keep the provider's default. In the dashboard
+it is the **Reasoning Effort** select of the provider dialog.
 
 ```typescript
 // Set it when creating a provider
@@ -808,17 +811,23 @@ Which value a model accepts is the provider's to answer; Fluxbase forwards
 what was configured. For OpenAI's models that reason by default it decides
 whether a chatbot can call tools at all:
 
-| Models | Function calls on Chat Completions | Setting to use |
-| --- | --- | --- |
-| GPT‑5.5 and earlier | Work as before | leave unset |
-| GPT‑6.1 Terra, GPT‑6 Luna | Rejected while the model reasons; `none` turns reasoning off | `none` |
+| Models                     | Function calls on Chat Completions                                                             | Setting to use                              |
+| -------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| GPT‑5.5 and earlier        | Work as before                                                                                 | leave unset                                 |
+| GPT‑6.1 Terra, GPT‑6 Luna  | Rejected while the model reasons; `none` turns reasoning off                                   | `none`                                      |
 | GPT‑6.2 Astra, GPT‑6.2 Sol | Require the Responses API, which Fluxbase's OpenAI provider does not speak; `none` is rejected | usable only for chatbots that call no tools |
 
 A chatbot that calls tools (SQL, RPC, functions, web search) on a model from
 the last row fails every turn with `Function tools with reasoning_effort are
-not supported for <model> in /v1/chat/completions`. The same setting reaches
-Azure OpenAI deployments of those models. Anthropic and Ollama providers have
-no such parameter.
+not supported for <model> in /v1/chat/completions` — no effort value fixes
+that row, because the model needs the Responses API for tool calls.
+
+For the Terra/Luna row the failure cannot be hit by accident anymore: beyond
+the default above, a request whose configured effort the model refuses for
+tools is retried once with `none`. The same rules reach Azure OpenAI
+deployments, except that deployment names are arbitrary, so the default only
+fires for deployments named like a GPT-6 model — the retry covers the rest.
+Anthropic and Ollama providers have no such parameter.
 
 Fluxbase leaves `temperature` out of requests to GPT‑5 and later models, which
 OpenAI rejects there.
@@ -937,8 +946,11 @@ Restrict database operations to prevent data modification:
 
 - The OpenAI model reasons by default and will not call functions on Chat
   Completions while it does
-- Set the provider's `reasoning_effort` to `none` for GPT‑6.1 Terra and GPT‑6
-  Luna; see [Reasoning effort](#reasoning-effort-openai-and-azure-openai)
+- This usually fixes itself: with no effort configured Fluxbase sends `none`
+  by default for GPT-6-and-later models that carry tools, and an explicit
+  effort the model refuses for tools is retried once with `none`. If you
+  still see the error, check the provider's `reasoning_effort` setting; see
+  [Reasoning effort](#reasoning-effort-openai-and-azure-openai)
 - GPT‑6.2 Astra and GPT‑6.2 Sol reject `none` and need the Responses API for
   tool calls, so they cannot run a chatbot that calls tools
 

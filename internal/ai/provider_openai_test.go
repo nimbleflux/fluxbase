@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -492,4 +493,167 @@ func TestSupportsTemperature(t *testing.T) {
 			assert.Equal(t, tc.supported, supportsTemperature(tc.model))
 		})
 	}
+}
+
+func TestOpenAIProvider_ReasoningEffortDefault(t *testing.T) {
+	tools := []Tool{{
+		Type:     "function",
+		Function: ToolFunction{Name: "lookup", Description: "d", Parameters: map[string]interface{}{}},
+	}}
+	cases := []struct {
+		name     string
+		model    string
+		effort   string
+		hasTools bool
+		want     string
+	}{
+		{"gpt-6 with tools and no configured effort defaults to none", "gpt-6.1-terra", "", true, "none"},
+		{"a bare GPT-6 generation also defaults", "gpt-6", "", true, "none"},
+		{"mixed case is still detected", "GPT-6.2-Sol", "", true, "none"},
+		{"an explicit effort wins over the default", "gpt-6.2-sol", "high", true, "high"},
+		{"GPT-5 keeps its default with tools", "gpt-5.2", "", true, ""},
+		{"GPT-6 without tools keeps its default", "gpt-6-astra", "", false, ""},
+		{"a non-GPT model is untouched", "gpt-4o", "", true, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := &openAIProvider{config: OpenAIConfig{Model: tc.model, ReasoningEffort: tc.effort}}
+			req := &ChatRequest{Messages: []Message{{Role: RoleUser, Content: "Hi"}}}
+			if tc.hasTools {
+				req.Tools = tools
+			}
+			data, err := json.Marshal(provider.buildRequest(req))
+			require.NoError(t, err)
+			if tc.want == "" {
+				assert.NotContains(t, string(data), "reasoning_effort")
+			} else {
+				assert.Contains(t, string(data), `"reasoning_effort":"`+tc.want+`"`)
+			}
+		})
+	}
+}
+
+// The refusal a reasoning-by-default model returns for function tools with a
+// reasoning_effort other than none on Chat Completions — the production
+// error shape from 2026-12-11.
+const reasoningEffortRefusal = `{"error":{"message":"Function tools with reasoning_effort are not supported for gpt-6.2-sol in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.","type":"invalid_request_error","param":"reasoning_effort","code":null}}`
+
+func reasoningEffortTools() []Tool {
+	return []Tool{{
+		Type:     "function",
+		Function: ToolFunction{Name: "lookup", Description: "d", Parameters: map[string]interface{}{}},
+	}}
+}
+
+func TestOpenAIProvider_ReasoningEffortRetry(t *testing.T) {
+	// refusalServer answers the first request with the tools-vs-reasoning
+	// refusal and records every request body; later requests get `second`.
+	refusalServer := func(t *testing.T, bodies *[]string, second func(w http.ResponseWriter)) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			*bodies = append(*bodies, string(body))
+			if len(*bodies) == 1 {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(reasoningEffortRefusal))
+				return
+			}
+			second(w)
+		}))
+	}
+	completion := func(w http.ResponseWriter) {
+		response := openAIResponse{
+			ID:    "chatcmpl-retry",
+			Model: "gpt-6.2-sol",
+			Choices: []openAIChoice{{
+				Index:        0,
+				Message:      openAIMessage{Role: "assistant", Content: "ok"},
+				FinishReason: "stop",
+			}},
+			Usage: &openAIUsage{PromptTokens: 1, CompletionTokens: 1, TotalTokens: 2},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		require.NoError(t, json.NewEncoder(w).Encode(response))
+	}
+	newProvider := func(baseURL string) *openAIProvider {
+		return &openAIProvider{
+			config:     OpenAIConfig{APIKey: "k", Model: "gpt-6.2-sol", BaseURL: baseURL, ReasoningEffort: "high"},
+			httpClient: &http.Client{},
+		}
+	}
+	req := &ChatRequest{
+		Messages: []Message{{Role: RoleUser, Content: "Hi"}},
+		Tools:    reasoningEffortTools(),
+	}
+
+	t.Run("an explicit effort the model refuses is retried once with none", func(t *testing.T) {
+		var bodies []string
+		server := refusalServer(t, &bodies, completion)
+		defer server.Close()
+		resp, err := newProvider(server.URL).Chat(context.Background(), req)
+		require.NoError(t, err)
+		assert.Equal(t, "ok", resp.Choices[0].Message.Content)
+		require.Len(t, bodies, 2)
+		assert.Contains(t, bodies[1], `"reasoning_effort":"none"`)
+	})
+
+	t.Run("no retry when the effort is already none", func(t *testing.T) {
+		var bodies []string
+		server := refusalServer(t, &bodies, completion)
+		defer server.Close()
+		p := newProvider(server.URL)
+		p.config.ReasoningEffort = "none"
+		_, err := p.Chat(context.Background(), req)
+		require.Error(t, err)
+		assert.Len(t, bodies, 1)
+	})
+
+	t.Run("no retry for a different invalid_request_error param", func(t *testing.T) {
+		var bodies []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			bodies = append(bodies, string(body))
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"bad","type":"invalid_request_error","param":"messages","code":null}}`))
+		}))
+		defer server.Close()
+		_, err := newProvider(server.URL).Chat(context.Background(), req)
+		require.Error(t, err)
+		assert.Len(t, bodies, 1)
+	})
+}
+
+func TestOpenAIProvider_ChatStream_ReasoningEffortRetry(t *testing.T) {
+	var bodies []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(body))
+		if len(bodies) == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(reasoningEffortRefusal))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n"))
+	}))
+	defer server.Close()
+
+	provider := &openAIProvider{
+		config:     OpenAIConfig{APIKey: "k", Model: "gpt-6.2-sol", BaseURL: server.URL, ReasoningEffort: "medium"},
+		httpClient: &http.Client{},
+	}
+	var events []string
+	err := provider.ChatStream(context.Background(), &ChatRequest{
+		Messages: []Message{{Role: RoleUser, Content: "Hi"}},
+		Tools:    reasoningEffortTools(),
+	}, func(ev StreamEvent) error {
+		events = append(events, ev.Type+":"+ev.Delta)
+		return nil
+	})
+	require.NoError(t, err)
+	// content delta, then the done event [DONE] produces
+	require.Len(t, events, 2)
+	assert.Equal(t, "content:ok", events[0])
+	assert.Equal(t, "done:", events[1])
+	require.Len(t, bodies, 2)
+	assert.Contains(t, bodies[1], `"reasoning_effort":"none"`)
 }
