@@ -102,6 +102,9 @@ to start while it's open. Fix, re-run, close the issue.
 - **RC first for risky changes.** Stable releases run full validation
   (green CI on the exact commit, no open `release-blocker`s); validation can
   only be skipped for RCs. `skip_validation=true` on a stable is rejected.
+- **Nothing publishes before validation.** Every publish job waits for
+  `Pre-release Validation`. A dispatch while CI is pending or red fails
+  there and publishes nothing; fix CI and dispatch again.
 - **Rolling tags are immutable once released.** Never re-point `latest` at
   an old version by hand; cut a new release instead. Version-specific tags
   (`v…` / `:2026.9.10`) are permanently immutable.
