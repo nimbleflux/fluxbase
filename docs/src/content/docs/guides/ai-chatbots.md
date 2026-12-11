@@ -939,9 +939,9 @@ Restrict database operations to prevent data modification:
 **"Error generating response" (`STREAM_ERROR`):**
 
 - The provider refused the request or failed while answering
-- Instance admins get the provider's message as `detail` on the error event
-  and in the server log under `Chat stream error`; other users get the
-  generic text only
+- Instance admins get the provider's message as `detail` on the error event,
+  shown by the dashboard's chatbot test dialog, and in the server log under
+  `Chat stream error`; other users get the generic text only
 - Common causes are an account without credits (HTTP 429) and a model that
   will not call functions as configured (HTTP 400)
 

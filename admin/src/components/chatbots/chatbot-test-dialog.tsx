@@ -33,6 +33,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { UserSearch } from '@/features/impersonation/components/user-search'
+import { formatChatError } from './chat-error'
 
 // Helper to get active token (impersonation takes precedence, same pattern as api.ts)
 function getActiveToken(): string | null {
@@ -421,12 +422,19 @@ export function ChatbotTestDialog({
   }, [])
 
   const handleError = useCallback(
-    (error: string, _code: string | undefined, _convId: string | undefined) => {
+    (
+      error: string,
+      _code: string | undefined,
+      _convId: string | undefined,
+      detail?: string
+    ) => {
       setIsThinking(false)
       setCurrentProgress(null)
       setIsSending(false)
 
-      addSystemMessage(`Error: ${error}`, 'error')
+      // The server sends the provider's own message as `detail` to instance
+      // admins only; the bubble shows it under the error.
+      addSystemMessage(formatChatError(error, detail), 'error')
       toast.error(`Chatbot error: ${error}`)
     },
     [addSystemMessage]
