@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -388,12 +389,16 @@ func (p *openAIProvider) buildRequest(req *ChatRequest) openAIRequest {
 
 	// Models that reason by default (GPT-6 and later) refuse function tools
 	// with any reasoning_effort but "none" on Chat Completions — the API's
-	// own error says to set it. When no effort is configured and the request
-	// carries tools, default to "none" so the turn works out of the box. An
-	// explicit effort always wins; earlier generations keep their default,
-	// which Chat Completions still accepts alongside tools.
+	// own error says to set it. When no effort is configured, the request
+	// carries tools and the provider points at OpenAI's own API, default to
+	// "none" so the turn works out of the box. An explicit effort always
+	// wins; earlier generations keep their default, which Chat Completions
+	// still accepts alongside tools. An OpenAI-compatible endpoint gets no
+	// default: it shares the model's name, not necessarily its behaviour,
+	// and the retry in Chat and ChatStream heals a refusal if the endpoint
+	// answers with OpenAI's error.
 	effort := p.config.ReasoningEffort
-	if effort == "" && len(tools) > 0 {
+	if effort == "" && len(tools) > 0 && p.servesOpenAI() {
 		if major, ok := gptGeneration(strings.ToLower(model)); ok && major >= 6 {
 			effort = "none"
 		}
@@ -470,6 +475,18 @@ func supportsTemperature(model string) bool {
 
 	// All other models support temperature
 	return true
+}
+
+// servesOpenAI reports whether requests go to OpenAI's own API, the one
+// endpoint whose behaviour the GPT-6 reasoning-effort default encodes. An
+// OpenAI-compatible service may host a model with a GPT-6 name without
+// sharing the refusal, or reject the parameter outright.
+func (p *openAIProvider) servesOpenAI() bool {
+	if p.config.BaseURL == "" {
+		return true
+	}
+	u, err := url.Parse(p.config.BaseURL)
+	return err == nil && strings.EqualFold(u.Hostname(), "api.openai.com")
 }
 
 // gptGeneration reports the generation number of a GPT model name ("gpt-5.1"

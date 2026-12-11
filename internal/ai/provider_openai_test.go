@@ -506,18 +506,23 @@ func TestOpenAIProvider_ReasoningEffortDefault(t *testing.T) {
 		effort   string
 		hasTools bool
 		want     string
+		baseURL  string // empty is OpenAI's own API
 	}{
-		{"gpt-6 with tools and no configured effort defaults to none", "gpt-6.1-terra", "", true, "none"},
-		{"a bare GPT-6 generation also defaults", "gpt-6", "", true, "none"},
-		{"mixed case is still detected", "GPT-6.2-Sol", "", true, "none"},
-		{"an explicit effort wins over the default", "gpt-6.2-sol", "high", true, "high"},
-		{"GPT-5 keeps its default with tools", "gpt-5.2", "", true, ""},
-		{"GPT-6 without tools keeps its default", "gpt-6-astra", "", false, ""},
-		{"a non-GPT model is untouched", "gpt-4o", "", true, ""},
+		{"gpt-6 with tools and no configured effort defaults to none", "gpt-6.1-terra", "", true, "none", ""},
+		{"a bare GPT-6 generation also defaults", "gpt-6", "", true, "none", ""},
+		{"mixed case is still detected", "GPT-6.2-Sol", "", true, "none", ""},
+		{"an explicit effort wins over the default", "gpt-6.2-sol", "high", true, "high", ""},
+		{"GPT-5 keeps its default with tools", "gpt-5.2", "", true, "", ""},
+		{"GPT-6 without tools keeps its default", "gpt-6-astra", "", false, "", ""},
+		{"a non-GPT model is untouched", "gpt-4o", "", true, "", ""},
+		{"the default is recognised on OpenAI's own address", "gpt-6.1-terra", "", true, "none", "https://api.openai.com/v1"},
+		{"a custom base URL gets no default", "gpt-6.1-terra", "", true, "", "https://gateway.example/v1"},
+		{"a custom base URL still sends a configured effort", "gpt-6.1-terra", "low", true, "low", "https://gateway.example/v1"},
+		{"a host that merely contains OpenAI's is not OpenAI", "gpt-6.1-terra", "", true, "", "https://api.openai.com.example.net/v1"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			provider := &openAIProvider{config: OpenAIConfig{Model: tc.model, ReasoningEffort: tc.effort}}
+			provider := &openAIProvider{config: OpenAIConfig{Model: tc.model, ReasoningEffort: tc.effort, BaseURL: tc.baseURL}}
 			req := &ChatRequest{Messages: []Message{{Role: RoleUser, Content: "Hi"}}}
 			if tc.hasTools {
 				req.Tools = tools
