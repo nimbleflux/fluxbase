@@ -2,11 +2,11 @@
 # https://github.com/nimbleflux/fluxbase
 #
 # Build args:
-#   POSTGRES_VERSION - Full version (e.g., 18.4)
-#   POSTGRES_MAJOR   - Major version (e.g., 18)
+#   POSTGRES_VERSION - Full version (e.g., 19.0)
+#   POSTGRES_MAJOR   - Major version (e.g., 19)
 #
 # Usage:
-#   docker build --build-arg POSTGRES_VERSION=18.4 --build-arg POSTGRES_MAJOR=18 -t fluxbase-postgres:18.4 .
+#   docker build --build-arg POSTGRES_VERSION=19.0 --build-arg POSTGRES_MAJOR=19 -t fluxbase-postgres:19.0 .
 
 ARG POSTGRES_VERSION=18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
 FROM postgres:${POSTGRES_VERSION}
@@ -50,8 +50,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Install extension packages (version-specific)
 # These extensions require external packages to be installed
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    # TimescaleDB - Time-series database extension
-    timescaledb-2-postgresql-${POSTGRES_MAJOR} \
     # PostGIS - Geospatial support (includes raster, topology, tiger geocoder, address standardizer)
     postgresql-${POSTGRES_MAJOR}-postgis-3 \
     postgresql-${POSTGRES_MAJOR}-postgis-3-scripts \
@@ -71,8 +69,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     postgresql-${POSTGRES_MAJOR}-pgrouting \
     # HypoPG - Hypothetical indexes
     postgresql-${POSTGRES_MAJOR}-hypopg \
-    # RUM - RUM index access method
+    && rm -rf /var/lib/apt/lists/*
+
+# TimescaleDB and RUM lag new PostgreSQL majors upstream; PG19 packages do not
+# exist yet. Install them only for majors that ship them — 19 builds are
+# missing these two until upstream catches up (bring the packages back here).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    timescaledb-2-postgresql-${POSTGRES_MAJOR} \
     postgresql-${POSTGRES_MAJOR}-rum \
+    || { [ "${POSTGRES_MAJOR}" = "19" ] \
+         && echo "timescaledb/rum: no PostgreSQL ${POSTGRES_MAJOR} packages upstream yet - skipped" \
+         || exit 1; } \
     && rm -rf /var/lib/apt/lists/*
 
 # Built-in contrib extensions (no install needed, just CREATE EXTENSION):
