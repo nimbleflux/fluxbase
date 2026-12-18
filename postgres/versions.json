@@ -1,10 +1,16 @@
 {
   "versions": [
     {
+      "major": 19,
+      "version": "19.0",
+      "imageVersion": "1",
+      "latest": true
+    },
+    {
       "major": 18,
       "version": "18.7",
       "imageVersion": "3",
-      "latest": true
+      "latest": false
     }
   ]
 }

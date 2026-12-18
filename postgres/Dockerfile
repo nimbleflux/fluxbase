@@ -2,11 +2,11 @@
 # https://github.com/nimbleflux/fluxbase
 #
 # Build args:
-#   POSTGRES_VERSION - Full version (e.g., 18.4)
-#   POSTGRES_MAJOR   - Major version (e.g., 18)
+#   POSTGRES_VERSION - Full version (e.g., 19.0)
+#   POSTGRES_MAJOR   - Major version (e.g., 19)
 #
 # Usage:
-#   docker build --build-arg POSTGRES_VERSION=18.4 --build-arg POSTGRES_MAJOR=18 -t fluxbase-postgres:18.4 .
+#   docker build --build-arg POSTGRES_VERSION=19.0 --build-arg POSTGRES_MAJOR=19 -t fluxbase-postgres:19.0 .
 
 ARG POSTGRES_VERSION=18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
 FROM postgres:${POSTGRES_VERSION}
