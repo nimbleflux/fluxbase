@@ -45,20 +45,20 @@
   },
   "peerDependencies": {
     "@nimbleflux/fluxbase-sdk": "^2026.12.3",
-    "vue": "^3.5.46"
+    "vue": "^3.5.47"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@nimbleflux/fluxbase-sdk": "workspace:*",
-    "@types/node": "^26.6.10",
-    "eslint": "^10.15.0",
-    "prettier": "^3.10.1",
+    "@types/node": "^26.6.11",
+    "eslint": "^10.16.0",
+    "prettier": "^3.10.2",
     "tsup": "^9.0.0",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.74.0",
     "vitest": "^5.1.2"
   },
   "engines": {
-    "node": ">=26.13.1"
+    "node": ">=26.14.0"
   }
 }
