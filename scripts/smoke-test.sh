@@ -129,13 +129,9 @@ if ! echo "$body" | grep -q '"status"[[:space:]]*:[[:space:]]*"ok"'; then
     exit 1
 fi
 
-# Confirm the database is actually connected (not just the process up).
-if ! echo "$body" | grep -qi 'database.*connected\|connected.*database\|"database"'; then
-    # Some health payloads nest the DB status; if we can't confirm it, warn but
-    # don't fail — the exact shape may vary. A hard requirement is status=ok.
-    echo "${YELLOW}! Could not confirm database=connected in health payload (shape may differ): $body${NC}"
-fi
-pass "GET /health -> status=ok"
+# status=ok already means the database is connected: handleHealth reports
+# "degraded" with a 503 when its database ping fails, which the -f above rejects.
+pass "GET /health -> status=ok (database pinged)"
 
 # --- 2. Root health -----------------------------------------------------------
 if ! curl -fsS "$BASE_URL/" >/dev/null 2>&1; then
