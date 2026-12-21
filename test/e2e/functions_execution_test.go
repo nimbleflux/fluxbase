@@ -13,10 +13,15 @@ import (
 	"github.com/nimbleflux/fluxbase/test"
 )
 
+// createTestFunction and invokeFunction both scope the request to the default
+// tenant, as the production tenant middleware does for every request: the
+// runtime mints a tenant-scoped SDK token for each execution, and a function
+// is looked up in the caller's tenant.
 func createTestFunction(t *testing.T, tc *test.TestContext, adminToken, functionName, code string) {
 	t.Helper()
 	resp := tc.NewRequest("POST", "/api/v1/functions").
 		WithAuth(adminToken).
+		WithDefaultTenant().
 		WithJSON(map[string]interface{}{
 			"name":    functionName,
 			"code":    code,
@@ -31,6 +36,7 @@ func invokeFunction(t *testing.T, tc *test.TestContext, adminToken, functionName
 	t.Helper()
 	resp := tc.NewRequest("POST", fmt.Sprintf("/api/v1/functions/%s/invoke", functionName)).
 		WithAuth(adminToken).
+		WithDefaultTenant().
 		WithJSON(map[string]interface{}{"test": "data"}).
 		Send()
 	require.Equal(t, fiber.StatusOK, resp.Status(), "Failed to invoke function %s: %s", functionName, string(resp.Body()))
