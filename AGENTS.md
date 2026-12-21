@@ -21,6 +21,7 @@ internal/api/server_init.go # Infrastructure: initCore
 internal/api/server_middlewares.go # Middleware setup
 internal/api/server_routes.go # Route setup
 internal/database/retry.go      # ConnectWithRetry extracted from main.go
+internal/database/throttle.go   # WriteThrottle: at most one last_used_at write per key per 5 min per process
 internal/tenantdb/bootstrap_keys.go # EnsureDefaultTenantAndKeys, EnsureServiceKey
 internal/tenantdb/backfill.go   # BackfillTenantIDToDefault
 internal/runtime/execute_helpers.go # buildDenoArgs, startAndStreamOutput

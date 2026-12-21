@@ -13,6 +13,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/nimbleflux/fluxbase/internal/database"
 	"github.com/nimbleflux/fluxbase/internal/keys"
 )
 
@@ -256,7 +257,13 @@ func mapKeyTypetoRole(keyType string) string {
 	}
 }
 
-// updateLastUsedAt fires a background goroutine to update the last_used_at timestamp.
+// serviceKeyLastUsed caps last_used_at writes at one per key per interval per
+// process. A hot key used to open a transaction (four round trips) on every
+// request just to move a timestamp that only feeds "last used" displays.
+var serviceKeyLastUsed = database.NewWriteThrottle(database.LastUsedWriteInterval)
+
+// updateLastUsedAt records a use of the key in the background, at most once
+// per database.LastUsedWriteInterval per key.
 // Uses SET LOCAL ROLE service_role to bypass RLS on both key tables.
 func updateLastUsedAt(c fiber.Ctx, db *pgxpool.Pool, info *serviceKeyInfo) {
 	table := "auth.service_keys"
@@ -265,39 +272,48 @@ func updateLastUsedAt(c fiber.Ctx, db *pgxpool.Pool, info *serviceKeyInfo) {
 	}
 
 	keyID := info.keyID
-	// Capture pool reference before spawning goroutine to avoid data race
-	// on fiber.Ctx (the context is not safe for concurrent access).
+	// Capture the pool before the write moves to a goroutine to avoid a data
+	// race on fiber.Ctx (the context is not safe for concurrent access).
 	pool := GetTenantPool(c)
 	if pool == nil {
 		pool = db
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
 
-		tx, err := pool.Begin(ctx)
-		if err != nil {
-			log.Debug().Err(err).Str("key_id", keyID).Str("table", table).Msg("Failed to begin transaction for last_used_at update")
-			return
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
+	serviceKeyLastUsed.Touch(table+":"+keyID, lastUsedWriteTimeout, func(ctx context.Context) error {
+		return writeServiceKeyLastUsed(ctx, pool, table, keyID)
+	})
+}
 
-		if _, err := tx.Exec(ctx, `SET LOCAL ROLE "service_role"`); err != nil {
-			log.Debug().Err(err).Str("key_id", keyID).Str("table", table).Msg("Failed to set service role for last_used_at update")
-			return
-		}
+// lastUsedWriteTimeout bounds a background last_used_at write.
+const lastUsedWriteTimeout = 5 * time.Second
 
-		if _, err := tx.Exec(
-			ctx,
-			`UPDATE `+table+` SET last_used_at = NOW() WHERE id = $1`,
-			keyID,
-		); err != nil {
-			log.Debug().Err(err).Str("key_id", keyID).Str("table", table).Msg("Failed to update last_used_at")
-			return
-		}
+// writeServiceKeyLastUsed moves a key's last_used_at to now. An error means the
+// write did not happen, so the throttle lets the next request retry it.
+var writeServiceKeyLastUsed = func(ctx context.Context, pool *pgxpool.Pool, table, keyID string) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		log.Debug().Err(err).Str("key_id", keyID).Str("table", table).Msg("Failed to begin transaction for last_used_at update")
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 
-		if err := tx.Commit(ctx); err != nil {
-			log.Debug().Err(err).Str("key_id", keyID).Str("table", table).Msg("Failed to commit last_used_at update")
-		}
-	}()
+	if _, err := tx.Exec(ctx, `SET LOCAL ROLE "service_role"`); err != nil {
+		log.Debug().Err(err).Str("key_id", keyID).Str("table", table).Msg("Failed to set service role for last_used_at update")
+		return err
+	}
+
+	if _, err := tx.Exec(
+		ctx,
+		`UPDATE `+table+` SET last_used_at = NOW() WHERE id = $1`,
+		keyID,
+	); err != nil {
+		log.Debug().Err(err).Str("key_id", keyID).Str("table", table).Msg("Failed to update last_used_at")
+		return err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		log.Debug().Err(err).Str("key_id", keyID).Str("table", table).Msg("Failed to commit last_used_at update")
+		return err
+	}
+	return nil
 }
