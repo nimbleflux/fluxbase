@@ -212,12 +212,22 @@ LABEL maintainer="Fluxbase Team" \
 
 WORKDIR /app
 
-# Copy the Go binary and helper binaries. The binary is glibc-linked (cgo is
-# required for pg_query_go), and distroless/base-debian12 ships glibc, so it
-# runs here. The deno binary is also glibc-linked and runs unmodified.
+# Copy the Go binary and helper binaries. Both are glibc-linked (cgo is
+# required for pg_query_go; deno ships as a glibc build) and
+# distroless/base-debian12 ships glibc, so they run here.
 COPY --from=go-builder /build/fluxbase-server /usr/local/bin/fluxbase-server
 COPY --from=deno-bin /deno /usr/local/bin/deno
 COPY --from=pgschema-fetcher /usr/local/bin/pgschema /usr/local/bin/pgschema
+# ...but base-debian12 does not ship libgcc_s.so.1, which deno loads at
+# start-up. Without it every edge function and job invocation failed with
+# "exit status 127" before any user code ran. Take the one library from the
+# builder (same Debian release, so the glibc it was built against matches).
+# The glob keeps the path architecture-neutral; /lib is on the loader's
+# default search path.
+COPY --from=go-builder /usr/lib/*-linux-gnu/libgcc_s.so.1 /lib/
+# Fail the build instead of shipping an image whose function runtime cannot
+# start. Exec form: distroless has no shell. Runs as the image's nonroot user.
+RUN ["/usr/local/bin/deno", "--version"]
 
 # Seed writable runtime directories owned by uid/gid 65532 (the :nonroot user).
 # distroless has no shell, so we cannot mkdir/chown at runtime; COPY --chown
@@ -307,6 +317,10 @@ RUN mkdir -p /app/storage /app/config /app/data /app/logs \
     && chown -R fluxbase:fluxbase /app
 
 USER fluxbase
+
+# Same start-up guard as the lite image: the build fails if the function
+# runtime cannot load its libraries here (as the runtime user, not root).
+RUN /usr/local/bin/deno --version
 
 EXPOSE 8080
 

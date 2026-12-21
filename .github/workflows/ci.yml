@@ -1864,12 +1864,16 @@ jobs:
             --env-file deploy/.smoke.env \
             up -d
 
+      # The env file carries the service role key the script uses to create and
+      # invoke an edge function: both flavors ship Deno, and a runtime that
+      # cannot start still passes /health.
       - name: Run setup smoke
         run: |
           bash scripts/smoke-test.sh \
             --flavor ${{ matrix.flavor }} \
             --compose-file deploy/docker-compose.yml \
-            --compose-file deploy/docker-compose.smoke.yml
+            --compose-file deploy/docker-compose.smoke.yml \
+            --env-file deploy/.smoke.env
 
       - name: Dump stack logs on failure
         if: failure()

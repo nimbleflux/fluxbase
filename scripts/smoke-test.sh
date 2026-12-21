@@ -18,6 +18,12 @@
 #      upload here — just confirm the storage config endpoint responds), so we
 #      don't assert transform success in this lightweight probe; that is covered
 #      by the Go unit tests per build tag.
+#   5. An edge function is created and invoked, and must return a value
+#      computed by the Deno runtime. Both flavors ship Deno and it has to
+#      actually start: the lite image shipped without libgcc_s.so.1, so
+#      /health stayed green while every function and job invocation failed
+#      with "exit status 127". Needs the service role key from the stack's env
+#      file (--env-file deploy/.smoke.env).
 #
 # Fails fast on the first broken expectation. Exits non-zero on failure.
 
@@ -32,6 +38,9 @@ NC=$'\033[0m'
 FLAVOR=""
 BASE_URL="http://localhost:8080"
 COMPOSE_FILES=( -f deploy/docker-compose.yml -f deploy/docker-compose.smoke.yml )
+ENV_FILES=()
+SCRATCH=$(mktemp -d)
+trap 'rm -rf "$SCRATCH"' EXIT
 TIMEOUT=300  # seconds to wait for /health (a fresh stack runs ~150 migrations)
 
 usage() {
@@ -46,6 +55,10 @@ Options:
   --compose-file FILE  Additional compose -f file(s); the smoke overlay is
                        always included. May be repeated. Used only for log
                        dumping on failure.
+  --env-file FILE      The stack's env file (e.g. deploy/.smoke.env). May be
+                       repeated; the last one that defines
+                       FLUXBASE_SERVICE_ROLE_KEY wins. Given but without a
+                       key, the edge function check fails instead of skipping.
   -h, --help           Show this help.
 EOF
 }
@@ -55,6 +68,7 @@ while [ $# -gt 0 ]; do
         --flavor) FLAVOR="$2"; shift 2 ;;
         --base-url) BASE_URL="$2"; shift 2 ;;
         --compose-file) COMPOSE_FILES+=( -f "$2" ); shift 2 ;;
+        --env-file) ENV_FILES+=( "$2" ); shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "${RED}Error: unknown argument '$1'${NC}" >&2; usage >&2; exit 1 ;;
     esac
@@ -150,6 +164,59 @@ else
         # without the OCR libraries (acceptable soft check).
         echo "${YELLOW}! lite: variant label not inspectable ('$VARIANT'); skipping hard assertion${NC}"
     fi
+fi
+
+# --- 4. Edge function runtime starts and runs code ----------------------------
+# Nothing above the HTTP layer starts Deno, so a broken runtime (a missing
+# shared library, a wrong architecture) passes every other check in this file.
+SERVICE_ROLE_KEY=""
+for f in ${ENV_FILES[@]+"${ENV_FILES[@]}"}; do
+    if [ -f "$f" ] && grep -qE '^FLUXBASE_SERVICE_ROLE_KEY=.+' "$f"; then
+        SERVICE_ROLE_KEY=$(grep -E '^FLUXBASE_SERVICE_ROLE_KEY=' "$f" | tail -1 | cut -d= -f2-)
+        SERVICE_ROLE_KEY=${SERVICE_ROLE_KEY#\"}
+        SERVICE_ROLE_KEY=${SERVICE_ROLE_KEY%\"}
+    fi
+done
+
+if [ -z "$SERVICE_ROLE_KEY" ]; then
+    if [ ${#ENV_FILES[@]} -gt 0 ]; then
+        fail "no FLUXBASE_SERVICE_ROLE_KEY in ${ENV_FILES[*]}; cannot exercise the edge function runtime"
+        exit 1
+    fi
+    echo "${YELLOW}! No --env-file given: edge function runtime not exercised${NC}"
+else
+    FNAME="smoke-runtime-$(date +%s)"
+    # One line with no backslashes, so escaping its double quotes is all the
+    # JSON string needs.
+    FUNC_CODE='export default async function handler(req) { return new Response(JSON.stringify({ runtime: "deno", version: Deno.version.deno }), { headers: { "content-type": "application/json" } }); }'
+    ESCAPED_CODE=$(printf '%s' "$FUNC_CODE" | sed 's/"/\\"/g')
+    FUNC_BODY=$(printf '{"name":"%s","verify_jwt":false,"enabled":true,"code":"%s"}' "$FNAME" "$ESCAPED_CODE")
+
+    CODE=$(curl -s -o "$SCRATCH/fn-create.json" -w '%{http_code}' --max-time 30 -X POST "$BASE_URL/api/v1/functions" \
+        -H "Authorization: Bearer $SERVICE_ROLE_KEY" -H "Content-Type: application/json" --data "$FUNC_BODY")
+    if [ "$CODE" != "200" ] && [ "$CODE" != "201" ]; then
+        fail "create edge function -> $CODE: $(head -c 300 "$SCRATCH/fn-create.json")"
+        dump_logs
+        exit 1
+    fi
+    pass "create edge function -> $CODE"
+
+    # A cold runtime starts a Deno process; allow the default function timeout.
+    CODE=$(curl -s -o "$SCRATCH/fn-invoke.json" -w '%{http_code}' --max-time 120 -X POST \
+        "$BASE_URL/api/v1/functions/$FNAME/invoke" \
+        -H "Authorization: Bearer $SERVICE_ROLE_KEY" -H "Content-Type: application/json" --data '{}')
+    if [ "$CODE" != "200" ] || ! grep -q 'deno' "$SCRATCH/fn-invoke.json" \
+        || ! grep -qE '[0-9]+\.[0-9]+\.[0-9]+' "$SCRATCH/fn-invoke.json"; then
+        fail "invoke edge function -> $CODE: $(head -c 300 "$SCRATCH/fn-invoke.json")"
+        dump_logs
+        exit 1
+    fi
+    pass "edge function ran in the Deno runtime: $(head -c 160 "$SCRATCH/fn-invoke.json")"
+
+    # The fresh-boot workflow restarts this stack on the same volume, so do not
+    # leave the probe function behind.
+    curl -s -o /dev/null --max-time 30 -X DELETE "$BASE_URL/api/v1/functions/$FNAME" \
+        -H "Authorization: Bearer $SERVICE_ROLE_KEY" || true
 fi
 
 echo ""
