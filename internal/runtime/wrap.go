@@ -23,15 +23,27 @@ func (r *DenoRuntime) wrapFunctionCode(userCode string, req ExecutionRequest) st
 
 	// Extract import/export statements from user code
 	imports, codeWithoutImports := extractImports(userCode)
+	codeWithoutImports = bindDefaultExport(codeWithoutImports)
 
 	return fmt.Sprintf(`
 // Fluxbase Edge Function Runtime Bridge
 %s
 
 // Environment configuration
-const _fluxbaseUrl = Deno.env.get('FLUXBASE_URL') || '';
-const _userToken = Deno.env.get('FLUXBASE_USER_TOKEN') || '';
-const _serviceToken = Deno.env.get('FLUXBASE_SERVICE_TOKEN') || '';
+// --allow-env only names the variables this execution was given, and reading
+// any other one throws NotCapable instead of returning undefined. The URL and
+// tokens are optional (the SDK is simply unavailable without them), so they go
+// through _env.
+const _env = (name) => {
+  try {
+    return Deno.env.get(name) || '';
+  } catch {
+    return '';
+  }
+};
+const _fluxbaseUrl = _env('FLUXBASE_URL');
+const _userToken = _env('FLUXBASE_USER_TOKEN');
+const _serviceToken = _env('FLUXBASE_SERVICE_TOKEN');
 
 // Secrets helper for accessing encrypted settings secrets
 // User secrets (FLUXBASE_USER_*) and system secrets (FLUXBASE_SETTING_*)
@@ -230,8 +242,13 @@ const Fluxbase = {
 
 // User function code (imports extracted)
 %s
+;
 
 // Execute function handler
+// The lone semicolon above ends the user's last statement. Without it a
+// declaration that needs no semicolon of its own (a const bound to a function
+// expression) absorbs the parenthesis below and is called immediately with
+// the bridge as its argument.
 (async () => {
   try {
     // Get request context
@@ -320,15 +337,25 @@ func (r *DenoRuntime) wrapJobCode(userCode string, req ExecutionRequest) string 
 
 	// Extract imports (same pattern as functions)
 	imports, codeWithoutImports := extractImports(userCode)
+	codeWithoutImports = bindDefaultExport(codeWithoutImports)
 
 	return fmt.Sprintf(`
 // Fluxbase Job Runtime Bridge
 %s
 
 // Environment configuration
-const _fluxbaseUrl = Deno.env.get('FLUXBASE_URL') || '';
-const _jobToken = Deno.env.get('FLUXBASE_JOB_TOKEN') || '';
-const _serviceToken = Deno.env.get('FLUXBASE_SERVICE_TOKEN') || '';
+// Same _env guard as the function bridge: optional variables may be absent
+// from --allow-env, where a direct read throws NotCapable.
+const _env = (name) => {
+  try {
+    return Deno.env.get(name) || '';
+  } catch {
+    return '';
+  }
+};
+const _fluxbaseUrl = _env('FLUXBASE_URL');
+const _jobToken = _env('FLUXBASE_JOB_TOKEN');
+const _serviceToken = _env('FLUXBASE_SERVICE_TOKEN');
 
 // Secrets helper for accessing encrypted settings secrets
 // User secrets (FLUXBASE_USER_*) and system secrets (FLUXBASE_SETTING_*)
@@ -525,8 +552,11 @@ const Fluxbase = {
 
 // User job code (imports extracted)
 %s
+;
 
 // Execute job handler
+// Same lone semicolon as the function bridge: it ends the user's last
+// statement so the invocation below cannot be parsed as a call on it.
 (async () => {
   try {
     // Get job context

@@ -127,6 +127,7 @@ Server initialization uses a module-based dependency injection system:
 - `internal/functions/handler.go` - Function HTTP handler
 - `internal/functions/loader.go` - Load functions from disk
 - `internal/runtime/runtime.go` - Deno runtime wrapper
+- `internal/runtime/wrap.go` - The bridge pasted around user code. It ends the user's code with a lone `;` before invoking the handler (a default export is rewritten to a `const` in `imports.go`, which would otherwise absorb the invocation), and reads optional env through `_env` because `--allow-env` only names variables the execution was given. `wrap_exec_test.go` runs the bridge in a real Deno when one is installed — extend it when touching the bridge; string assertions alone let two handler-resolution bugs through.
 
 **Background Jobs:**
 

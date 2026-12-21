@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // =============================================================================
@@ -413,6 +414,31 @@ func TestWrapCode_TenantScopedServiceClient(t *testing.T) {
 		assert.Contains(t, result, "getCurrentTenantId()")
 		assert.Contains(t, result, "hasTenantContext()")
 	})
+}
+
+// =============================================================================
+// Bridge termination Tests
+// =============================================================================
+
+// The user's code is pasted directly above the bridge's invocation, so a last
+// statement that carries no semicolon of its own (a const bound to a function
+// expression) would absorb the parenthesis and run at load time. The
+// Deno-backed tests in wrap_exec_test.go prove the bridge runs; this is the
+// string-level guard for environments without Deno.
+func TestWrapCode_TerminatesUserCodeBeforeTheBridge(t *testing.T) {
+	code := "export function handler(req) { return new Response(\"ok\") }"
+
+	for _, runtimeType := range []RuntimeType{RuntimeTypeFunction, RuntimeTypeJob} {
+		r := NewRuntime(runtimeType, "secret", "http://localhost:8080")
+		wrapped := r.wrapCode(code, ExecutionRequest{ID: uuid.New(), Name: "terminate"})
+
+		userEnd := strings.LastIndex(wrapped, code)
+		require.Greater(t, userEnd, 0, "the user's code is not in the bridge output")
+		after := wrapped[userEnd+len(code):]
+		assert.True(t, strings.HasPrefix(after, "\n;\n\n// Execute "),
+			"the first thing after the user's code must be a statement terminator, got %q",
+			strings.SplitN(after, "\n", 3)[1])
+	}
 }
 
 // stringPtr is a helper function for creating string pointers.

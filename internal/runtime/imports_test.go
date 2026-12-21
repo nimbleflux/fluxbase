@@ -519,3 +519,68 @@ func BenchmarkExtractImports_LargeFile(b *testing.B) {
 		_, _ = extractImports(code)
 	}
 }
+
+// =============================================================================
+// bindDefaultExport Tests
+// =============================================================================
+
+// Regression: `export default async (req) => ...` declares no binding, so the
+// runtime bridge (which calls `handler`, `main` or `default_handler`) reported
+// "No handler function found" for the most common way to write a function.
+func TestBindDefaultExport(t *testing.T) {
+	tests := []struct {
+		name string
+		code string
+		want string
+	}{
+		{
+			name: "anonymous arrow becomes default_handler",
+			code: "export default async (req) => {\n  return Response.json({ ok: true });\n};",
+			want: "const default_handler = async (req) => {\n  return Response.json({ ok: true });\n};",
+		},
+		{
+			name: "named function default is still reachable",
+			code: "export default function handler(req) { return new Response('ok'); }",
+			want: "const default_handler = function handler(req) { return new Response('ok'); }",
+		},
+		{
+			name: "no space after the keyword",
+			code: "export default{ fetch() {} }",
+			want: "const default_handler ={ fetch() {} }",
+		},
+		{
+			name: "indented occurrence is left alone (not a module-level export)",
+			code: "const text = `\n  export default not code\n`;",
+			want: "const text = `\n  export default not code\n`;",
+		},
+		{
+			name: "longer identifier is not touched",
+			code: "const exportDefaulted = 1;",
+			want: "const exportDefaulted = 1;",
+		},
+		{
+			name: "named exports are untouched",
+			code: "export async function handler(req) { return new Response('ok'); }",
+			want: "export async function handler(req) { return new Response('ok'); }",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, bindDefaultExport(tt.code))
+		})
+	}
+}
+
+func TestWrapFunctionCode_AnonymousDefaultExportIsBound(t *testing.T) {
+	r := &DenoRuntime{}
+	// No trailing semicolon: the common shape, and the one where the bridge
+	// has to end the statement itself (see TestWrapCode_TerminatesUserCodeBeforeTheBridge).
+	code := "export default async (req) => {\n  return new Response('ok');\n}"
+
+	wrapped := r.wrapFunctionCode(code, ExecutionRequest{Method: "POST"})
+	assert.Contains(t, wrapped, "\nconst default_handler = async (req) => {")
+	assert.NotContains(t, wrapped, "\nexport default ")
+
+	jobWrapped := r.wrapJobCode(code, ExecutionRequest{Method: "POST"})
+	assert.Contains(t, jobWrapped, "\nconst default_handler = async (req) => {")
+}

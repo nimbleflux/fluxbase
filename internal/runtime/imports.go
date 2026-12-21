@@ -2,6 +2,35 @@ package runtime
 
 import "strings"
 
+// defaultExportKeyword is the ES module default-export statement. The runtime
+// bridge looks for `default_handler` when it finds neither `handler` nor
+// `main`; `export default async (req) => ...` declares no binding at all, so
+// the most common way of writing an edge function never matched and failed
+// with "No handler function found". Rewriting the statement into a const makes
+// it reachable. Only column-zero lines are touched: exports are only valid at
+// module top level.
+func bindDefaultExport(code string) string {
+	const keyword = "export default"
+	lines := strings.Split(code, "\n")
+	for i, line := range lines {
+		if !strings.HasPrefix(line, keyword) {
+			continue
+		}
+		rest := line[len(keyword):]
+		if rest != "" && isNameByte(rest[0]) {
+			continue // e.g. "export defaulted"
+		}
+		lines[i] = "const default_handler =" + rest
+	}
+	return strings.Join(lines, "\n")
+}
+
+// isNameByte reports whether b can continue an identifier, i.e. the keyword is
+// really the start of a longer name such as `exported`.
+func isNameByte(b byte) bool {
+	return b == '_' || b == '$' || b >= 0x80 || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
 // extractImports separates import/export statements from the rest of the code
 // Import statements must be at the top level in ES modules
 func extractImports(code string) (imports string, remaining string) {
