@@ -73,6 +73,10 @@ type AIHandlers struct {
 	// Reranker re-orders KB search results by relevance. May be nil when
 	// reranking is disabled (ai.rerank_enabled=false).
 	Reranker ai.Reranker
+	// OCRService extracts text from image-based PDFs during document
+	// ingestion. May be nil or disabled when OCR is off or unavailable in
+	// this build.
+	OCRService *ai.OCRService
 }
 
 // wrapIntegrationHandler returns a fiber.Handler that delegates to the

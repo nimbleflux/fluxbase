@@ -322,6 +322,7 @@ func (m *AIModule) Init(ctx context.Context, registry *ServiceRegistry) error {
 		Internal:        internalAIHandler,
 		Integrations:    integrationsHandler,
 		Reranker:        reranker,
+		OCRService:      ocrService,
 	}
 	m.Quota = &QuotaHandlers{Handler: quotaHandler}
 
