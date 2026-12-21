@@ -43,6 +43,13 @@ var (
 )
 
 func main() {
+	// "healthcheck" is a subcommand, handled before flag parsing: it must run
+	// without configuration, database or secrets so it can be a container
+	// HEALTHCHECK in images that ship no shell or wget (the distroless lite image).
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		os.Exit(runHealthcheck(os.Args[2:]))
+	}
+
 	flag.Parse()
 
 	// Show version and exit

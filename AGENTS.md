@@ -13,6 +13,7 @@ Fluxbase is a single-binary Backend-as-a-Service (BaaS). PostgreSQL is the only 
 
 ```
 cmd/fluxbase/main.go     # Server entry point (setup + server creation)
+cmd/fluxbase/healthcheck.go # `fluxbase-server healthcheck`: the images' HEALTHCHECK (GET /livez over loopback)
  internal/api/module.go   # Module interface + ServiceRegistry (dependency injection)
 internal/api/module_*.go # 20 business logic modules (one per domain)
 internal/api/server.go   # Server struct, NewServer, module wiring
