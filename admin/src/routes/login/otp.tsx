@@ -28,11 +28,14 @@ function OtpPage() {
   const [isLoading, setIsLoading] = useState(false)
   const [code, setCode] = useState('')
   const [userId, setUserId] = useState<string | null>(null)
+  const [mfaToken, setMfaToken] = useState<string | null>(null)
 
   useEffect(() => {
-    // Get user_id from session storage
+    // The challenge from the password-verified login attempt identifies the
+    // user; the server derives the user from it, never from the code alone.
     const storedUserId = sessionStorage.getItem('2fa_user_id')
-    if (!storedUserId) {
+    const storedToken = sessionStorage.getItem('2fa_mfa_token')
+    if (!storedUserId || !storedToken) {
       toast.error('Session expired', {
         description: 'Please log in again.',
       })
@@ -40,12 +43,13 @@ function OtpPage() {
       return
     }
     setUserId(storedUserId)
+    setMfaToken(storedToken)
   }, [navigate])
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
 
-    if (!userId) {
+    if (!userId || !mfaToken) {
       toast.error('Session expired', {
         description: 'Please log in again.',
       })
@@ -64,11 +68,13 @@ function OtpPage() {
 
     try {
       const response = await dashboardAuthAPI.verify2FA({
+        mfa_token: mfaToken,
         user_id: userId,
         code: code,
       })
 
       sessionStorage.removeItem('2fa_user_id')
+      sessionStorage.removeItem('2fa_mfa_token')
 
       auth.setTokens(response.access_token, response.refresh_token)
 
@@ -164,6 +170,7 @@ function OtpPage() {
                   variant='link'
                   onClick={() => {
                     sessionStorage.removeItem('2fa_user_id')
+                    sessionStorage.removeItem('2fa_mfa_token')
                     navigate({ to: '/login' })
                   }}
                 >

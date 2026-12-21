@@ -112,6 +112,7 @@ func (s *Server) buildDashboardUserAuthRouteDeps() *routes.DashboardUserAuthDeps
 		RequireDashboardAuth:     s.Auth.DashboardHandler.RequireDashboardAuth,
 		TenantMiddleware:         s.Middleware.Tenant,
 		LoginLimiter:             middleware.DashboardLoginLimiterWithConfig(s.config.Security.DashboardLoginRateLimit, s.config.Security.DashboardLoginRateWindow, s.sharedMiddlewareStorage),
+		TwoFALimiter:             middleware.Admin2FALimiterWithConfig(s.config.Security.Auth2FARateLimit, s.config.Security.Auth2FARateWindow, s.sharedMiddlewareStorage),
 		RefreshLimiter:           middleware.AuthRefreshLimiterWithConfig(s.config.Security.AuthRefreshRateLimit, s.config.Security.AuthRefreshRateWindow, s.sharedMiddlewareStorage),
 		PasswordResetLimiter:     middleware.AuthPasswordResetLimiterWithConfig(s.config.Security.AuthPasswordResetRateLimit, s.config.Security.AuthPasswordResetRateWindow, s.sharedMiddlewareStorage),
 		Signup:                   s.Auth.DashboardHandler.Signup,

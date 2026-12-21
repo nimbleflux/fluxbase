@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"os"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/rs/zerolog/log"
 	"golang.org/x/oauth2"
 
 	"github.com/nimbleflux/fluxbase/internal/auth"
@@ -173,15 +173,26 @@ func (h *DashboardAuthHandler) Login(c fiber.Ctx) error {
 			return SendForbidden(c, "Account is inactive", ErrCodeAccessDenied)
 		}
 		// Log the actual error for debugging
-		fmt.Printf("Dashboard login error: %v\n", err)
+		log.Error().Err(err).Msg("Dashboard login failed")
 		return SendInternalError(c, "Login failed")
 	}
 
 	// Check if 2FA is enabled
 	if user.TOTPEnabled {
+		// Issue a short-lived challenge bound to this password-verified
+		// attempt. VerifyTOTP requires it, so a valid code on its own cannot
+		// produce a session.
+		if err := h.requireJWTManager(c); err != nil {
+			return err
+		}
+		mfaToken, _, err := h.jwtManager.GenerateMFAPendingToken(user.ID.String(), auth.MFAPendingPurposeDashboard2FA)
+		if err != nil {
+			return SendInternalError(c, "Failed to start two-factor verification")
+		}
 		return c.JSON(fiber.Map{
 			"requires_2fa": true,
 			"user_id":      user.ID,
+			"mfa_token":    mfaToken,
 		})
 	}
 
@@ -233,36 +244,56 @@ func (h *DashboardAuthHandler) RefreshToken(c fiber.Ctx) error {
 	})
 }
 
-// VerifyTOTP verifies a TOTP code during login
+// VerifyTOTP completes a 2FA sign-in.
+//
+// The request must carry the mfa_token returned by Login for a password-verified
+// attempt. The user is taken from that signed challenge; the request-body user_id
+// is only cross-checked when provided. Without this binding a valid code alone
+// would mint an administrator session, bypassing the password.
 func (h *DashboardAuthHandler) VerifyTOTP(c fiber.Ctx) error {
 	var req struct {
-		UserID string `json:"user_id"`
-		Code   string `json:"code"`
+		MFAToken string `json:"mfa_token"`
+		UserID   string `json:"user_id"`
+		Code     string `json:"code"`
 	}
 
 	if err := ParseBody(c, &req); err != nil {
 		return err
 	}
 
-	if req.UserID == "" || req.Code == "" {
-		return SendBadRequest(c, "User ID and code are required", ErrCodeMissingField)
+	if req.MFAToken == "" {
+		return SendUnauthorized(c, "mfa_token is required. Provide the token returned by the login response.", ErrCodeMissingField)
 	}
-
-	userID, err := uuid.Parse(req.UserID)
-	if err != nil {
-		return SendBadRequest(c, "Invalid user ID", ErrCodeInvalidID)
-	}
-
-	if err := h.requireAuthService(c); err != nil {
-		return err
+	if req.Code == "" {
+		return SendBadRequest(c, "Code is required", ErrCodeMissingField)
 	}
 
 	if err := h.requireJWTManager(c); err != nil {
 		return err
 	}
 
-	err = h.authService.VerifyTOTP(c.RequestCtx(), userID, req.Code)
+	claims, err := h.jwtManager.ValidateMFAPendingToken(req.MFAToken, auth.MFAPendingPurposeDashboard2FA)
 	if err != nil {
+		log.Warn().Err(err).Msg("Invalid or expired dashboard 2FA challenge token")
+		return SendUnauthorized(c, "Invalid or expired 2FA challenge token. Please sign in again.", ErrCodeInvalidToken)
+	}
+	if req.UserID != "" && req.UserID != claims.UserID {
+		return SendBadRequest(c, "mfa_token does not match user_id", ErrCodeInvalidInput)
+	}
+	userID, err := uuid.Parse(claims.UserID)
+	if err != nil {
+		return SendUnauthorized(c, "Invalid or expired 2FA challenge token. Please sign in again.", ErrCodeInvalidToken)
+	}
+
+	if err := h.requireAuthService(c); err != nil {
+		return err
+	}
+
+	if err := h.authService.VerifyTOTP(c.RequestCtx(), userID, req.Code); err != nil {
+		if errors.Is(err, auth.ErrDashboardAccountLocked) {
+			return SendForbidden(c, "Account is locked due to too many failed login attempts", ErrCodeAccountLocked)
+		}
+		log.Warn().Err(err).Str("user_id", claims.UserID).Msg("Failed to verify dashboard 2FA code")
 		return SendUnauthorized(c, "Invalid 2FA code", ErrCodeInvalidCredentials)
 	}
 
@@ -272,8 +303,13 @@ func (h *DashboardAuthHandler) VerifyTOTP(c fiber.Ctx) error {
 		return SendInternalError(c, "Failed to fetch user")
 	}
 
-	// Generate JWT tokens - platform admins get instance_admin role
-	accessToken, refreshToken, _, err := h.jwtManager.GenerateTokenPair(user.ID.String(), user.Email, "instance_admin", nil, nil)
+	// Mint the token for the user's actual role rather than a fixed one, so an
+	// administrator who was demoted does not regain instance_admin here.
+	userRole := user.Role
+	if userRole == "" {
+		userRole = "dashboard_user"
+	}
+	accessToken, refreshToken, _, err := h.jwtManager.GenerateTokenPair(user.ID.String(), user.Email, userRole, nil, nil)
 	if err != nil {
 		return SendInternalError(c, "Failed to generate tokens")
 	}

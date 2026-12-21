@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/pquerna/otp/totp"
+	"github.com/rs/zerolog/log"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/nimbleflux/fluxbase/internal/database"
@@ -105,26 +107,53 @@ func (s *DashboardAuthService) EnableTOTP(ctx context.Context, userID uuid.UUID,
 	return backupCodes, nil
 }
 
-// VerifyTOTP verifies a TOTP code during login
+// ErrDashboardAccountLocked is returned when a dashboard account is locked
+// because of too many failed sign-in attempts.
+var ErrDashboardAccountLocked = errors.New("account is locked")
+
+// dashboardLockoutThreshold matches the password lockout in Login: the
+// comparison runs against the count before the increment, so the account locks
+// on the fifth failed attempt.
+const dashboardLockoutThreshold = 4
+
+// VerifyTOTP verifies a TOTP or backup code during login.
+//
+// Callers must bind the call to the password-verified challenge issued by
+// Login (the mfa_pending token): a valid code alone must never be enough to
+// sign in. Failed codes count toward the same lockout as failed passwords so a
+// code cannot be guessed online.
 func (s *DashboardAuthService) VerifyTOTP(ctx context.Context, userID uuid.UUID, code string) error {
 	// Fetch TOTP secret and backup codes
 	var secret string
 	var backupCodes []string
+	var isLocked bool
+	var lockedUntil *time.Time
 	err := database.WrapWithServiceRole(ctx, s.db, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
-			SELECT totp_secret, COALESCE(backup_codes, ARRAY[]::text[])
+			SELECT totp_secret, COALESCE(backup_codes, ARRAY[]::text[]), is_locked, locked_until
 			FROM platform.users
 			WHERE id = $1 AND deleted_at IS NULL AND totp_enabled = true
-		`, userID).Scan(&secret, &backupCodes)
+		`, userID).Scan(&secret, &backupCodes, &isLocked, &lockedUntil)
 	})
 	if err != nil {
 		return fmt.Errorf("failed to fetch TOTP data: %w", err)
 	}
 
+	if isLocked {
+		// locked_until IS NULL marks a lock without an expiry.
+		if lockedUntil == nil || time.Now().Before(*lockedUntil) {
+			return ErrDashboardAccountLocked
+		}
+		// The lock has expired: clear it so the next failures count from zero,
+		// as Login does.
+		if err := s.resetSignInFailures(ctx, userID); err != nil {
+			return err
+		}
+	}
+
 	// Try TOTP code first
-	valid := totp.Validate(code, secret)
-	if valid {
-		return nil
+	if totp.Validate(code, secret) {
+		return s.resetSignInFailures(ctx, userID)
 	}
 
 	// Try backup codes
@@ -136,7 +165,7 @@ func (s *DashboardAuthService) VerifyTOTP(ctx context.Context, userID uuid.UUID,
 			err = database.WrapWithServiceRole(ctx, s.db, func(tx pgx.Tx) error {
 				_, err := tx.Exec(ctx, `
 					UPDATE platform.users
-					SET backup_codes = $1, updated_at = NOW()
+					SET backup_codes = $1, failed_login_attempts = 0, is_locked = false, locked_until = NULL, updated_at = NOW()
 					WHERE id = $2
 				`, backupCodes, userID)
 				return err
@@ -148,7 +177,50 @@ func (s *DashboardAuthService) VerifyTOTP(ctx context.Context, userID uuid.UUID,
 		}
 	}
 
+	s.recordFailedTOTPAttempt(ctx, userID)
 	return errors.New("invalid TOTP code")
+}
+
+// resetSignInFailures clears the lockout counter after a successful sign-in step.
+func (s *DashboardAuthService) resetSignInFailures(ctx context.Context, userID uuid.UUID) error {
+	err := database.WrapWithServiceRole(ctx, s.db, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			UPDATE platform.users
+			SET failed_login_attempts = 0, is_locked = false, locked_until = NULL, updated_at = NOW()
+			WHERE id = $1
+		`, userID)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("failed to reset sign-in attempts: %w", err)
+	}
+	return nil
+}
+
+// recordFailedTOTPAttempt counts a failed 2FA code toward the account lockout.
+// The attempt is rejected whether or not this write succeeds; a failure is
+// logged so a missing lockout stays observable.
+func (s *DashboardAuthService) recordFailedTOTPAttempt(ctx context.Context, userID uuid.UUID) {
+	err := database.WrapWithServiceRole(ctx, s.db, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			UPDATE platform.users
+			SET failed_login_attempts = failed_login_attempts + 1,
+			    is_locked = CASE WHEN failed_login_attempts >= $2 THEN true ELSE is_locked END,
+			    locked_until = CASE WHEN failed_login_attempts >= $2 THEN NOW() + INTERVAL '15 minutes' ELSE locked_until END,
+			    updated_at = NOW()
+			WHERE id = $1
+		`, userID, dashboardLockoutThreshold)
+		return err
+	})
+	if err != nil {
+		log.Warn().Err(err).Str("user_id", userID.String()).Msg("Failed to count dashboard 2FA attempt, account lockout may not apply")
+	}
+
+	LogSecurityWarning(ctx, SecurityEvent{
+		Type:    SecurityEventLoginFailed,
+		UserID:  userID.String(),
+		Details: map[string]interface{}{"reason": "invalid_2fa", "dashboard": true},
+	})
 }
 
 // DisableTOTP disables 2FA for a user

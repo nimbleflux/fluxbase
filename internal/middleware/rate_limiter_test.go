@@ -156,6 +156,31 @@ func TestAuth2FALimiter(t *testing.T) {
 	assert.NotNil(t, limiter)
 }
 
+// The dashboard 2FA limiter throttles per IP and reports its own message, so
+// guessing a six-digit code against /dashboard/auth/2fa/verify is cut off.
+func TestAdmin2FALimiterWithConfig_BlocksAfterLimit(t *testing.T) {
+	limiter := Admin2FALimiterWithConfig(2, time.Minute)
+
+	app := fiber.New()
+	app.Use(limiter)
+	app.Post("/dashboard/auth/2fa/verify", func(c fiber.Ctx) error {
+		return c.SendString("OK")
+	})
+
+	for i := 1; i <= 2; i++ {
+		resp, err := app.Test(httptest.NewRequest("POST", "/dashboard/auth/2fa/verify", nil))
+		require.NoError(t, err)
+		assert.Equal(t, 200, resp.StatusCode, "attempt %d is within the limit", i)
+	}
+
+	resp, err := app.Test(httptest.NewRequest("POST", "/dashboard/auth/2fa/verify", nil))
+	require.NoError(t, err)
+	assert.Equal(t, 429, resp.StatusCode)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Contains(t, string(body), "Too many 2FA verification attempts")
+}
+
 func TestAuthRefreshLimiter(t *testing.T) {
 	limiter := AuthRefreshLimiter()
 	assert.NotNil(t, limiter)

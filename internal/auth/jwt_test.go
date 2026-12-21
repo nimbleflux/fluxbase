@@ -1026,6 +1026,49 @@ func TestGenerateAndValidateMFAPendingToken(t *testing.T) {
 	assert.ErrorIs(t, err, ErrInvalidToken)
 }
 
+// The dashboard's 2FA challenge is purpose-bound in both directions — it
+// mints an administrator session, so an app-user challenge must never unlock
+// it — and an expired challenge is refused.
+func TestMFAPendingToken_DashboardChallengeIsPurposeBoundAndExpires(t *testing.T) {
+	manager, err := NewJWTManager(testSecretKey, 15*time.Minute, 7*24*time.Hour)
+	require.NoError(t, err)
+
+	appToken, _, err := manager.GenerateMFAPendingToken("user-1", MFAPendingPurpose2FA)
+	require.NoError(t, err)
+	dashboardToken, _, err := manager.GenerateMFAPendingToken("user-1", MFAPendingPurposeDashboard2FA)
+	require.NoError(t, err)
+
+	_, err = manager.ValidateMFAPendingToken(appToken, MFAPendingPurposeDashboard2FA)
+	assert.ErrorIs(t, err, ErrInvalidToken, "an app-user challenge must not be accepted by the dashboard")
+
+	_, err = manager.ValidateMFAPendingToken(dashboardToken, MFAPendingPurpose2FA)
+	assert.ErrorIs(t, err, ErrInvalidToken, "a dashboard challenge must not be accepted for app-user sign-in")
+
+	claims, err := manager.ValidateMFAPendingToken(dashboardToken, MFAPendingPurposeDashboard2FA)
+	require.NoError(t, err)
+	assert.Equal(t, "user-1", claims.UserID)
+
+	issued := time.Now().Add(-2 * time.Hour)
+	expired := jwt.NewWithClaims(jwt.SigningMethodHS256, &TokenClaims{
+		UserID:    "user-1",
+		TokenType: TokenTypeMFAPending,
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    "fluxbase",
+			Audience:  []string{MFAPendingPurposeDashboard2FA},
+			Subject:   "user-1",
+			IssuedAt:  jwt.NewNumericDate(issued),
+			NotBefore: jwt.NewNumericDate(issued),
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(-time.Hour)),
+			ID:        "expired-challenge",
+		},
+	})
+	expiredToken, err := expired.SignedString(manager.secretKey)
+	require.NoError(t, err)
+
+	_, err = manager.ValidateMFAPendingToken(expiredToken, MFAPendingPurposeDashboard2FA)
+	assert.Error(t, err, "an expired challenge must be refused")
+}
+
 func TestValidateMFAPendingToken_RejectsOtherTokenTypes(t *testing.T) {
 	manager, err := NewJWTManager(testSecretKey, 15*time.Minute, 7*24*time.Hour)
 	require.NoError(t, err)

@@ -36,6 +36,12 @@ const MFAPendingTokenTTL = 5 * time.Minute
 // issued for TOTP verification during sign-in.
 const MFAPendingPurpose2FA = "2fa"
 
+// MFAPendingPurposeDashboard2FA is the purpose value for mfa_pending tokens
+// issued by the dashboard login. It is distinct from MFAPendingPurpose2FA so a
+// challenge issued for an app-user sign-in cannot be replayed against the
+// dashboard's 2FA endpoint, which mints an administrator session.
+const MFAPendingPurposeDashboard2FA = "dashboard_2fa"
+
 // TokenClaims represents the JWT claims
 type TokenClaims struct {
 	UserID       string                 `json:"user_id"`

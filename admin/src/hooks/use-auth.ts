@@ -40,9 +40,17 @@ export function useAuth() {
 
       // Check if 2FA is required
       if (response.requires_2fa) {
+        if (!response.user_id || !response.mfa_token) {
+          toast.error("Two-factor challenge missing", {
+            description: "The server did not return a 2FA challenge. Please log in again.",
+          });
+          return;
+        }
         // Handle 2FA flow - don't store tokens yet
         toast.info("Two-factor authentication required");
-        // Navigate to 2FA verification page with user_id
+        // Carry the password-verified challenge to the 2FA page
+        sessionStorage.setItem("2fa_user_id", response.user_id);
+        sessionStorage.setItem("2fa_mfa_token", response.mfa_token);
         navigate({ to: "/login/otp" });
         return;
       }

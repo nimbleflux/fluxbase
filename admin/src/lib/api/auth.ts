@@ -247,6 +247,8 @@ export interface DashboardLoginResponse {
   user: DashboardUser;
   requires_2fa?: boolean;
   user_id?: string;
+  /** Challenge for the 2FA step; only present when requires_2fa is true. */
+  mfa_token?: string;
 }
 
 export interface UpdateProfileRequest {
@@ -278,6 +280,8 @@ export interface Enable2FAResponse {
 }
 
 export interface Verify2FARequest {
+  /** Challenge returned by the login response for this sign-in attempt. */
+  mfa_token: string;
   user_id: string;
   code: string;
 }

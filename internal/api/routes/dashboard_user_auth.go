@@ -6,6 +6,7 @@ type DashboardUserAuthDeps struct {
 	RequireDashboardAuth fiber.Handler
 	TenantMiddleware     fiber.Handler
 	LoginLimiter         fiber.Handler
+	TwoFALimiter         fiber.Handler
 	RefreshLimiter       fiber.Handler
 	PasswordResetLimiter fiber.Handler
 
@@ -51,7 +52,7 @@ func BuildDashboardUserAuthRoutes(deps *DashboardUserAuthDeps) *RouteGroup {
 			{Method: "POST", Path: "/signup", Handler: deps.Signup, Summary: "Dashboard user signup", Auth: AuthNone, Public: true},
 			{Method: "POST", Path: "/login", Handler: deps.Login, Summary: "Dashboard user login", Auth: AuthNone, Public: true, Middlewares: limiterMiddleware(deps.LoginLimiter, "LoginLimiter")},
 			{Method: "POST", Path: "/refresh", Handler: deps.RefreshToken, Summary: "Refresh dashboard token", Auth: AuthNone, Public: true, Middlewares: limiterMiddleware(deps.RefreshLimiter, "RefreshLimiter")},
-			{Method: "POST", Path: "/2fa/verify", Handler: deps.VerifyTOTP, Summary: "Verify 2FA TOTP", Auth: AuthNone, Public: true},
+			{Method: "POST", Path: "/2fa/verify", Handler: deps.VerifyTOTP, Summary: "Verify 2FA TOTP", Auth: AuthNone, Public: true, Middlewares: limiterMiddleware(deps.TwoFALimiter, "TwoFALimiter")},
 			{Method: "POST", Path: "/password/reset", Handler: deps.RequestPasswordReset, Summary: "Request password reset", Auth: AuthNone, Public: true, Middlewares: limiterMiddleware(deps.PasswordResetLimiter, "PasswordResetLimiter")},
 			{Method: "POST", Path: "/password/reset/verify", Handler: deps.VerifyPasswordResetToken, Summary: "Verify password reset token", Auth: AuthNone, Public: true},
 			{Method: "POST", Path: "/password/reset/confirm", Handler: deps.ConfirmPasswordReset, Summary: "Confirm password reset", Auth: AuthNone, Public: true, Middlewares: limiterMiddleware(deps.PasswordResetLimiter, "PasswordResetLimiter")},
