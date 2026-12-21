@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -129,6 +130,24 @@ func (r *DenoRuntime) RuntimeType() RuntimeType {
 // Execute runs user code with the given request context
 // timeoutOverride allows callers to specify a custom timeout; if nil, defaultTimeout is used
 // secrets is a map of secret name -> decrypted value that will be injected as FLUXBASE_SECRET_<NAME>
+// failedResult is returned together with the error when an execution cannot
+// start. Callers read the result on the error path as well - the HTTP handler
+// answers with its status and logs, the job worker reports its message - so a
+// failed start must never hand back a nil result (it used to panic them).
+func (r *DenoRuntime) failedResult(start time.Time, format string, args ...any) (*ExecutionResult, error) {
+	err := fmt.Errorf(format, args...)
+	result := &ExecutionResult{
+		Success:    false,
+		Error:      err.Error(),
+		DurationMs: time.Since(start).Milliseconds(),
+	}
+	if r.runtimeType == RuntimeTypeFunction {
+		// No function ran, so there is no function status to pass through.
+		result.Status = http.StatusInternalServerError
+	}
+	return result, err
+}
+
 func (r *DenoRuntime) Execute(
 	ctx context.Context,
 	code string,
@@ -185,7 +204,7 @@ func (r *DenoRuntime) Execute(
 		serviceToken, tokenErr = generateServiceToken(r.jwtSecret, req, r.runtimeType, timeout)
 		if tokenErr != nil {
 			log.Error().Err(tokenErr).Str("id", req.ID.String()).Msg("Failed to generate service token — tenant context is required")
-			return nil, fmt.Errorf("cannot execute without tenant context: %w", tokenErr)
+			return r.failedResult(start, "cannot execute without tenant context: %w", tokenErr)
 		}
 		log.Debug().
 			Str("id", req.ID.String()).
@@ -209,20 +228,20 @@ func (r *DenoRuntime) Execute(
 	// so executions never share a temp area with each other.
 	execDir, err := os.MkdirTemp("", fmt.Sprintf("%s-exec-%s-", r.runtimeType.String(), req.ID))
 	if err != nil {
-		return nil, fmt.Errorf("failed to create execution directory: %w", err)
+		return r.failedResult(start, "failed to create execution directory: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(execDir) }()
 
 	// Write code to a temporary file to allow Deno to properly handle TypeScript
 	tmpFile, err := os.CreateTemp(execDir, "main-*.ts")
 	if err != nil {
-		return nil, fmt.Errorf("failed to create temp file: %w", err)
+		return r.failedResult(start, "failed to create temp file: %w", err)
 	}
 	tmpPath := tmpFile.Name()
 
 	if _, err := tmpFile.WriteString(wrappedCode); err != nil {
 		_ = tmpFile.Close()
-		return nil, fmt.Errorf("failed to write code to temp file: %w", err)
+		return r.failedResult(start, "failed to write code to temp file: %w", err)
 	}
 	_ = tmpFile.Close()
 
