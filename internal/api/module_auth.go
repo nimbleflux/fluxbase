@@ -3,12 +3,14 @@ package api
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/rs/zerolog/log"
 
 	"github.com/nimbleflux/fluxbase/internal/auth"
+	"github.com/nimbleflux/fluxbase/internal/config"
 	"github.com/nimbleflux/fluxbase/internal/email"
 	"github.com/nimbleflux/fluxbase/internal/middleware"
 )
@@ -37,7 +39,9 @@ func (m *AuthModule) Init(ctx context.Context, registry *ServiceRegistry) error 
 		emailService = lazyEmailService
 	}
 
-	authService := auth.NewService(db, &cfg.Auth, emailService, cfg.GetPublicBaseURL(), registry.Metrics)
+	authService := auth.NewService(db, &cfg.Auth, emailService, cfg.GetPublicBaseURL(), registry.Metrics,
+		auth.WithRedirectOrigins(resetRedirectOrigins(cfg)...),
+	)
 	authService.SetEncryptionKey(cfg.EncryptionKeyBytes)
 	totpRateLimiter := auth.NewTOTPRateLimiter(db, auth.DefaultTOTPRateLimiterConfig())
 	authService.SetTOTPRateLimiter(totpRateLimiter)
@@ -146,6 +150,20 @@ func (m *AuthModule) Init(ctx context.Context, registry *ServiceRegistry) error 
 	registry.Register(authService.MagicLinkService())
 
 	return nil
+}
+
+// resetRedirectOrigins lists the CORS origins a password-reset link may also
+// point at: a front end allowed to call the API from its own origin is allowed
+// to receive the reset token. A wildcard CORS policy names no such front end,
+// so it grants nothing here.
+func resetRedirectOrigins(cfg *config.Config) []string {
+	origins := make([]string, 0, len(cfg.CORS.AllowedOrigins))
+	for _, origin := range cfg.CORS.AllowedOrigins {
+		if strings.TrimSpace(origin) != "*" {
+			origins = append(origins, origin)
+		}
+	}
+	return origins
 }
 
 func (m *AuthModule) Shutdown(ctx context.Context) error {

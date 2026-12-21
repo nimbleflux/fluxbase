@@ -79,6 +79,8 @@ func setDefaults() {
 	viper.SetDefault("auth.signup_enabled", true) // Default to enabled to allow user registration
 	viper.SetDefault("auth.magic_link_enabled", true)
 	viper.SetDefault("auth.totp_issuer", "Fluxbase") // Default issuer name for 2FA TOTP (shown in authenticator apps)
+	// Registered empty so FLUXBASE_AUTH_ALLOWED_REDIRECT_ORIGINS is picked up
+	viper.SetDefault("auth.allowed_redirect_origins", []string{})
 
 	// Security defaults
 	viper.SetDefault("security.enable_global_rate_limit", true)    // Enabled by default for security (can be disabled if needed)

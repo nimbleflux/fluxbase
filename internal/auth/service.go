@@ -86,6 +86,7 @@ func NewService(
 	emailService interface{},
 	baseURL string,
 	metrics *observability.Metrics,
+	opts ...ServiceOption,
 ) *Service {
 	userRepo := NewUserRepository(db)
 	sessionRepo := NewSessionRepository(db)
@@ -206,7 +207,7 @@ func NewService(
 	// Create MFA service
 	mfaService := NewMFAService(userRepo, sessionRepo, jwtManager, passwordHasher, db, cfg)
 
-	return &Service{
+	s := &Service{
 		userRepo:                 userRepo,
 		sessionRepo:              sessionRepo,
 		magicLinkRepo:            magicLinkRepo,
@@ -232,6 +233,26 @@ func NewService(
 		mfaService:               mfaService,
 		nonceService:             nonceService,
 		emailVerificationService: emailVerificationService,
+	}
+
+	// Reset links may lead to the public base URL and whatever the config
+	// lists; options add more before anyone can request a reset.
+	s.passwordResetService.AllowRedirectOrigins(append([]string{baseURL}, cfg.AllowedRedirectOrigins...)...)
+	for _, opt := range opts {
+		opt(s)
+	}
+
+	return s
+}
+
+// ServiceOption customizes a Service while it is being built.
+type ServiceOption func(*Service)
+
+// WithRedirectOrigins adds the origins a password-reset link may point at, on
+// top of the public base URL and auth.allowed_redirect_origins.
+func WithRedirectOrigins(origins ...string) ServiceOption {
+	return func(s *Service) {
+		s.passwordResetService.AddRedirectOrigins(origins...)
 	}
 }
 

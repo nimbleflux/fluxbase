@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/nimbleflux/fluxbase/internal/config"
 )
 
 func TestHashPasswordResetToken(t *testing.T) {
@@ -327,6 +329,8 @@ func TestPasswordResetService_RequestPasswordReset_InvalidRedirectURL(t *testing
 		{"invalid URL syntax", "://invalid"},
 		{"javascript URL is invalid", "javascript:alert(1)"},
 		{"data URL is invalid", "data:text/html,<h1>hi</h1>"},
+		{"userinfo is invalid", "https://example.com@evil.example/reset"},
+		{"host only is invalid", "https://"},
 	}
 
 	for _, tc := range testCases {
@@ -335,6 +339,113 @@ func TestPasswordResetService_RequestPasswordReset_InvalidRedirectURL(t *testing
 			assert.ErrorIs(t, err, ErrInvalidRedirectURL)
 		})
 	}
+}
+
+func TestRedirectOrigin(t *testing.T) {
+	testCases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"https origin", "https://app.example.com/reset-password", "https://app.example.com"},
+		{"lower-cases scheme and host", "HTTPS://APP.Example.com/x", "https://app.example.com"},
+		{"drops the default https port", "https://app.example.com:443", "https://app.example.com"},
+		{"drops the default http port", "http://localhost:80", "http://localhost"},
+		{"keeps a non-default port", "http://localhost:3000/reset?x=1#top", "http://localhost:3000"},
+		{"keeps an explicit port on an allowed host", "https://app.example.com:8443", "https://app.example.com:8443"},
+		{"brackets an IPv6 host", "https://[2001:db8::1]/", "https://[2001:db8::1]"},
+		{"brackets an IPv6 host with a port", "http://[::1]:3000", "http://[::1]:3000"},
+		{"ignores surrounding whitespace", "  https://app.example.com\n", "https://app.example.com"},
+		{"empty", "", ""},
+		{"relative path", "/reset-password", ""},
+		{"no scheme", "app.example.com", ""},
+		{"ftp", "ftp://app.example.com", ""},
+		{"javascript", "javascript:alert(1)", ""},
+		{"data", "data:text/html,<h1>hi</h1>", ""},
+		{"host only", "https://", ""},
+		{"userinfo", "https://app.example.com@evil.example/reset", ""},
+		{"malformed", "://invalid", ""},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, redirectOrigin(tc.raw))
+		})
+	}
+}
+
+func TestPasswordResetService_IsRedirectOriginAllowed(t *testing.T) {
+	svc := NewPasswordResetService(nil, nil, &mockPasswordResetEmailSender{}, time.Hour, "https://api.example.com/")
+	svc.AddRedirectOrigins("HTTPS://App.Example.com:8443/", "https://app.example.com:8443", "bogus")
+
+	testCases := []struct {
+		name       string
+		redirectTo string
+		allowed    bool
+	}{
+		{"the public base URL", "https://api.example.com/reset-password", true},
+		{"base URL in other case with its default port", "HTTPS://API.EXAMPLE.COM:443/auth/reset-password", true},
+		{"an added origin", "https://app.example.com:8443/reset", true},
+		{"another host", "https://evil.example/reset", false},
+		{"a subdomain of an allowed host", "https://www.app.example.com:8443/", false},
+		{"a host ending in an allowed host", "https://evil-app.example.com:8443/", false},
+		{"an allowed host without its port", "https://app.example.com/", false},
+		{"an allowed host over http", "http://app.example.com:8443/", false},
+		{"the base host on another port", "https://api.example.com:8443/", false},
+		{"the base host over http", "http://api.example.com/", false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			origin := redirectOrigin(tc.redirectTo)
+			require.NotEmpty(t, origin)
+			assert.Equal(t, tc.allowed, svc.isRedirectOriginAllowed(origin))
+		})
+	}
+
+	assert.Equal(t, []string{"https://api.example.com", "https://app.example.com:8443"}, svc.redirectOrigins,
+		"the added origin is normalised and listed once; a bogus entry is dropped")
+
+	t.Run("a wildcard allows any origin", func(t *testing.T) {
+		svc.AddRedirectOrigins("*")
+
+		assert.True(t, svc.isRedirectOriginAllowed(redirectOrigin("https://evil.example/reset")))
+	})
+
+	t.Run("AllowRedirectOrigins replaces the list", func(t *testing.T) {
+		svc.AllowRedirectOrigins("https://only.example.com")
+
+		assert.False(t, svc.isRedirectOriginAllowed("https://api.example.com"))
+		assert.True(t, svc.isRedirectOriginAllowed("https://only.example.com"))
+	})
+}
+
+func TestPasswordResetService_RequestPasswordReset_DisallowedRedirectURL(t *testing.T) {
+	// With nil repositories the user lookup panics, so an error proves the
+	// origin was checked first. Before the allowlist any absolute URL reached
+	// the lookup, and the reset link then carried the token to that host.
+	svc := NewPasswordResetService(nil, nil, &mockPasswordResetEmailSender{}, time.Hour, "https://api.example.com")
+
+	err := svc.RequestPasswordReset(context.TODO(), "victim@example.com", "https://evil.example/reset")
+
+	assert.ErrorIs(t, err, ErrRedirectURLNotAllowed)
+}
+
+func TestNewService_PasswordResetRedirectOrigins(t *testing.T) {
+	cfg := &config.AuthConfig{
+		JWTSecret:              "test-secret-key-for-redirect-origin-tests-0123456789",
+		AllowedRedirectOrigins: []string{"https://admin.example.com"},
+	}
+
+	svc := NewService(nil, cfg, nil, "https://api.example.com", nil,
+		WithRedirectOrigins("https://app.example.com:3000", "  https://other.example.com "),
+	)
+	reset := svc.PasswordResetService()
+
+	for _, origin := range []string{"https://api.example.com", "https://admin.example.com", "https://app.example.com:3000", "https://other.example.com"} {
+		assert.True(t, reset.isRedirectOriginAllowed(origin), "%s should be allowed", origin)
+	}
+	assert.False(t, reset.isRedirectOriginAllowed("https://evil.example"))
 }
 
 // mockPasswordResetEmailSender implements EmailService for testing.

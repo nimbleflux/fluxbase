@@ -137,6 +137,9 @@ services:
       # FLUXBASE_AUTH_REFRESH_EXPIRY: "168h"
       # FLUXBASE_AUTH_MAGIC_LINK_EXPIRY: "15m"
       # FLUXBASE_AUTH_PASSWORD_RESET_EXPIRY: "1h"
+      # Extra origins a password-reset link may lead to; the public base URL and CORS allowed
+      # origins are always allowed. "*" allows any origin (insecure).
+      # FLUXBASE_AUTH_ALLOWED_REDIRECT_ORIGINS: "https://app.example.com"
       # FLUXBASE_AUTH_PASSWORD_MIN_LENGTH: "12"  # Increased for better security
       # FLUXBASE_AUTH_SERVICE_ROLE_TTL: "24h"  # Service role token expiration
       # FLUXBASE_AUTH_ANON_TTL: "24h"  # Anonymous token expiration

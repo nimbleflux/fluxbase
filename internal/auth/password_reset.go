@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -44,6 +46,9 @@ var (
 	ErrEmailSendFailed = errors.New("failed to send password reset email")
 	// ErrInvalidRedirectURL is returned when the redirect URL is not a valid URL
 	ErrInvalidRedirectURL = errors.New("invalid redirect URL: must be a valid HTTP or HTTPS URL")
+	// ErrRedirectURLNotAllowed is returned when the redirect URL's origin is not one
+	// the operator configured for reset links
+	ErrRedirectURLNotAllowed = errors.New("redirect URL origin is not allowed for password reset links")
 	// ErrPasswordResetTooSoon is returned when a password reset was requested too recently
 	ErrPasswordResetTooSoon = errors.New("password reset requested too recently, please wait before trying again")
 )
@@ -272,11 +277,12 @@ func GeneratePasswordResetToken() (string, error) {
 
 // PasswordResetService provides password reset functionality
 type PasswordResetService struct {
-	repo        PasswordResetRepositoryInterface
-	userRepo    UserRepositoryInterface
-	emailSender EmailService
-	tokenExpiry time.Duration
-	baseURL     string
+	repo            PasswordResetRepositoryInterface
+	userRepo        UserRepositoryInterface
+	emailSender     EmailService
+	tokenExpiry     time.Duration
+	baseURL         string
+	redirectOrigins []string // Origins a redirect_to URL may point to; "*" allows any
 }
 
 // NewPasswordResetService creates a new password reset service
@@ -288,17 +294,86 @@ func NewPasswordResetService(
 	baseURL string,
 ) *PasswordResetService {
 	return &PasswordResetService{
-		repo:        repo,
-		userRepo:    userRepo,
-		emailSender: emailSender,
-		tokenExpiry: tokenExpiry,
-		baseURL:     baseURL,
+		repo:            repo,
+		userRepo:        userRepo,
+		emailSender:     emailSender,
+		tokenExpiry:     tokenExpiry,
+		baseURL:         baseURL,
+		redirectOrigins: normalizeRedirectOrigins([]string{baseURL}),
 	}
+}
+
+// AllowRedirectOrigins replaces the origins a redirect_to URL may point at.
+// A reset link carries the token that sets a new password, so it may only lead
+// to a host the operator configured; anything else would mail that token to
+// whoever asked for it.
+func (s *PasswordResetService) AllowRedirectOrigins(origins ...string) {
+	s.redirectOrigins = normalizeRedirectOrigins(origins)
+}
+
+// AddRedirectOrigins adds to the origins a redirect_to URL may point at.
+func (s *PasswordResetService) AddRedirectOrigins(origins ...string) {
+	for _, origin := range normalizeRedirectOrigins(origins) {
+		if !slices.Contains(s.redirectOrigins, origin) {
+			s.redirectOrigins = append(s.redirectOrigins, origin)
+		}
+	}
+}
+
+// isRedirectOriginAllowed reports whether origin, spelled the way redirectOrigin
+// spells it, may receive a reset link.
+func (s *PasswordResetService) isRedirectOriginAllowed(origin string) bool {
+	return slices.Contains(s.redirectOrigins, "*") || slices.Contains(s.redirectOrigins, origin)
+}
+
+// redirectOrigin returns the origin of an absolute http(s) URL, lower-cased and
+// without its default port, so that "HTTPS://Example.com:443/x" and
+// "https://example.com" compare equal. It returns "" for anything else,
+// including URLs that carry userinfo.
+func redirectOrigin(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.User != nil || u.Hostname() == "" {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	port := u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	origin := scheme + "://" + host
+	if port != "" {
+		origin += ":" + port
+	}
+	return origin
+}
+
+// normalizeRedirectOrigins keeps the distinct origins among raw that
+// redirectOrigin accepts, plus a lone "*", which stands for every origin.
+func normalizeRedirectOrigins(raw []string) []string {
+	origins := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		origin := redirectOrigin(entry)
+		if strings.TrimSpace(entry) == "*" {
+			origin = "*"
+		}
+		if origin != "" && !slices.Contains(origins, origin) {
+			origins = append(origins, origin)
+		}
+	}
+	return origins
 }
 
 // RequestPasswordReset sends a password reset email to the specified email
 // SECURITY: Uses constant-time-ish processing to prevent email enumeration via timing attacks
-// If redirectTo is provided, the email link will point to that URL instead of the default baseURL.
+// If redirectTo is provided, the email link will point to that URL instead of the
+// default baseURL. Its origin has to be allowed; see AllowRedirectOrigins.
 func (s *PasswordResetService) RequestPasswordReset(ctx context.Context, email string, redirectTo string) error {
 	// Check if email sender is configured
 	if s.emailSender == nil {
@@ -307,9 +382,12 @@ func (s *PasswordResetService) RequestPasswordReset(ctx context.Context, email s
 
 	// Validate redirectTo URL if provided (prevents injection attacks in emails)
 	if redirectTo != "" {
-		parsedURL, err := url.Parse(redirectTo)
-		if err != nil || parsedURL.Host == "" || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
+		origin := redirectOrigin(redirectTo)
+		switch {
+		case origin == "":
 			return ErrInvalidRedirectURL
+		case !s.isRedirectOriginAllowed(origin):
+			return ErrRedirectURLNotAllowed
 		}
 	}
 

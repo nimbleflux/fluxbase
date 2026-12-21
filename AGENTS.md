@@ -573,6 +573,7 @@ Git pre-commit hooks automatically run:
 ### Email
 
 - **HTML escaping**: All dynamic values in email templates pass through `html.EscapeString` to prevent injection
+- **Reset-link destinations**: `internal/auth/password_reset.go` accepts a `redirect_to` only when its origin (scheme, host, port; default port and case ignored) is the public base URL, an entry of `cors.allowed_origins` (never `*`), or of `auth.allowed_redirect_origins`; anything else is `400 REDIRECT_URL_NOT_ALLOWED`. A new list-valued key needs a `viper.SetDefault` entry in `internal/config/config_defaults.go`, or its `FLUXBASE_*` env var is silently ignored.
 
 ### SSRF Protection
 

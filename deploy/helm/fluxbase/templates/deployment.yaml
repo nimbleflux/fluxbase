@@ -253,6 +253,10 @@ spec:
               value: {{ .Values.config.auth.magic_link_expiry | quote }}
             - name: FLUXBASE_AUTH_PASSWORD_RESET_EXPIRY
               value: {{ .Values.config.auth.password_reset_expiry | quote }}
+            {{- if .Values.config.auth.allowed_redirect_origins }}
+            - name: FLUXBASE_AUTH_ALLOWED_REDIRECT_ORIGINS
+              value: {{ join "," .Values.config.auth.allowed_redirect_origins | quote }}
+            {{- end }}
             {{- if .Values.config.auth.password_min_length }}
             - name: FLUXBASE_AUTH_PASSWORD_MIN_LENGTH
               value: {{ .Values.config.auth.password_min_length | quote }}

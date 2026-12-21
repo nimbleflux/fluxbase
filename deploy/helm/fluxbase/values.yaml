@@ -137,6 +137,7 @@ config:
   ## @param config.auth.refresh_expiry Refresh token expiration
   ## @param config.auth.magic_link_expiry Magic link expiration
   ## @param config.auth.password_reset_expiry Password reset link expiration
+  ## @param config.auth.allowed_redirect_origins Extra origins a password-reset link may lead to. The public base URL and CORS allowed origins are always allowed. ["*"] allows any origin (insecure).
   ## @param config.auth.password_min_length Minimum password length
   ## @param config.auth.bcrypt_cost Bcrypt hashing cost (4-31, recommended 10-14)
   ## @param config.auth.signup_enabled Enable user registration
@@ -152,6 +153,7 @@ config:
     refresh_expiry: "2160h"
     magic_link_expiry: "15m"
     password_reset_expiry: "1h"
+    allowed_redirect_origins: []
     password_min_length: null
     bcrypt_cost: 10
     signup_enabled: null

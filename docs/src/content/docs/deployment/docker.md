@@ -752,6 +752,16 @@ deploy:
 
 ## Upgrading
 
+### Check before you upgrade
+
+- **Password-reset links** (`redirect_to`): a request to `POST /api/v1/auth/password/reset` that
+  passes a `redirect_to` is now refused with `400 REDIRECT_URL_NOT_ALLOWED` unless its origin is
+  the public base URL, an entry of `cors.allowed_origins`, or one of `auth.allowed_redirect_origins`.
+  Earlier versions mailed the reset token to any absolute URL. If your front end passes
+  `redirect_to`, make sure the origin it is served from is in one of those lists — a front end that
+  is already allowed by CORS needs no change. See
+  [Password Reset](/guides/authentication#password-reset).
+
 ### Rolling Update
 
 ```bash

@@ -299,18 +299,32 @@ func TestPasswordResetWorkflow_CustomRedirectURL(t *testing.T) {
 	tests := []struct {
 		name        string
 		redirectTo  string
+		allow       string // origin added to the service before the request
 		expectError bool
 		errorIs     error
 	}{
 		{
-			name:        "valid HTTPS URL",
-			redirectTo:  "https://custom.example.com/reset",
+			name:        "HTTPS URL on the public base URL",
+			redirectTo:  "https://example.com/reset-password",
 			expectError: false,
 		},
 		{
-			name:        "valid HTTP URL",
+			name:        "HTTP URL on an allowed origin",
 			redirectTo:  "http://custom.example.com/reset",
+			allow:       "http://custom.example.com",
 			expectError: false,
+		},
+		{
+			name:        "HTTPS URL on a host nobody allowed",
+			redirectTo:  "https://custom.example.com/reset",
+			expectError: true,
+			errorIs:     ErrRedirectURLNotAllowed,
+		},
+		{
+			name:        "HTTP URL on a host nobody allowed",
+			redirectTo:  "http://custom.example.com/reset",
+			expectError: true,
+			errorIs:     ErrRedirectURLNotAllowed,
 		},
 		{
 			name:        "invalid FTP URL",
@@ -354,6 +368,9 @@ func TestPasswordResetWorkflow_CustomRedirectURL(t *testing.T) {
 			mockResetRepo := NewMockPasswordResetRepository()
 			mockEmailSender := &mockPasswordResetEmailSender{}
 			service := NewPasswordResetService(mockResetRepo, mockUserRepo, mockEmailSender, time.Hour, "https://example.com")
+			if tt.allow != "" {
+				service.AddRedirectOrigins(tt.allow)
+			}
 
 			err := service.RequestPasswordReset(ctx, "test@example.com", tt.redirectTo)
 

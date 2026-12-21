@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -22,6 +23,12 @@ type AuthConfig struct {
 	SignupEnabled       bool          `mapstructure:"signup_enabled"`
 	MagicLinkEnabled    bool          `mapstructure:"magic_link_enabled"`
 	TOTPIssuer          string        `mapstructure:"totp_issuer"` // Issuer name displayed in authenticator apps for 2FA (e.g., "MyApp")
+
+	// AllowedRedirectOrigins lists extra origins ("https://app.example.com") that
+	// a password-reset link may point at when a client passes redirect_to. The
+	// public base URL and the CORS allowed origins are always included. A lone
+	// "*" allows any origin, which mails the reset token wherever the caller asks.
+	AllowedRedirectOrigins []string `mapstructure:"allowed_redirect_origins"`
 
 	// OAuth/OIDC provider configuration (unified for all providers)
 	// Well-known providers (google, apple, microsoft) auto-detect issuer URLs
@@ -139,6 +146,11 @@ func (ac *AuthConfig) Validate() error {
 	if ac.PasswordResetExpiry <= 0 {
 		return fmt.Errorf("password_reset_expiry must be positive, got: %v", ac.PasswordResetExpiry)
 	}
+	for i, origin := range ac.AllowedRedirectOrigins {
+		if err := validateRedirectOrigin(origin); err != nil {
+			return fmt.Errorf("allowed_redirect_origins[%d]: %w", i, err)
+		}
+	}
 
 	// Validate password settings
 	if ac.PasswordMinLen < 1 {
@@ -167,6 +179,21 @@ func (ac *AuthConfig) Validate() error {
 		providerNames[provider.Name] = true
 	}
 
+	return nil
+}
+
+// validateRedirectOrigin checks one entry of allowed_redirect_origins: "*" or an
+// absolute http(s) origin with no path, query, fragment or userinfo.
+func validateRedirectOrigin(origin string) error {
+	origin = strings.TrimSpace(origin)
+	if origin == "" || origin == "*" {
+		return nil
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil ||
+		u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
+		return fmt.Errorf("must be \"*\" or an absolute origin such as https://app.example.com, got %q", origin)
+	}
 	return nil
 }
 

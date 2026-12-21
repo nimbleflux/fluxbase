@@ -94,6 +94,9 @@ auth:
   magic_link_enabled: true
   totp_issuer: Fluxbase # 2FA issuer name shown in authenticator apps
   allow_user_client_keys: false # Allow users to create their own API client keys
+  # Origins a password-reset link may lead to beyond the public base URL and cors.allowed_origins.
+  # "*" allows any origin (insecure: the reset token is mailed wherever the caller asks).
+  allowed_redirect_origins: []
 
   # OAuth/OIDC Providers
   oauth_providers:
@@ -356,6 +359,7 @@ Environment variables take precedence over configuration file values.
 | `FLUXBASE_AUTH_ANON_TTL`               | Anonymous token TTL                    | `24h`           | `24h`, `48h`              |
 | `FLUXBASE_AUTH_MAGIC_LINK_EXPIRY`      | Magic link expiration                  | `15m`           | `15m`                     |
 | `FLUXBASE_AUTH_PASSWORD_RESET_EXPIRY`  | Password reset expiration              | `1h`            | `1h`                      |
+| `FLUXBASE_AUTH_ALLOWED_REDIRECT_ORIGINS` | Extra origins a password-reset `redirect_to` may lead to (the public base URL and `CORS_ALLOWED_ORIGINS` are always allowed; `*` allows any) | none | `https://app.example.com,https://admin.example.com` |
 | `FLUXBASE_AUTH_PASSWORD_MIN_LENGTH`    | Minimum password length                | `12`            | `8`, `16`                 |
 | `FLUXBASE_AUTH_BCRYPT_COST`            | Bcrypt cost factor (4-31)              | `10`            | `10`, `12`                |
 | `FLUXBASE_AUTH_SIGNUP_ENABLED`         | Enable user registration               | `true`          | `true`, `false`           |

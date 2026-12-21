@@ -142,6 +142,30 @@ const { error: resetError } = await client.auth.resetPassword(
 if (resetError) throw resetError;
 ```
 
+By default the email links to `<public base URL>/auth/reset-password?token=<token>`. To send
+the user to your own page, pass `redirectTo` (`resetPasswordForEmail` takes the same option):
+
+```typescript
+await client.auth.sendPasswordReset("user@example.com", {
+  redirectTo: "https://app.example.com/reset-password",
+});
+// The email links to https://app.example.com/reset-password?token=<token>
+```
+
+:::caution[Where a reset link may lead]
+The link carries the token that sets a new password, so its origin has to be one the
+server may send that token to:
+
+- the public base URL (`FLUXBASE_PUBLIC_BASE_URL`, or `FLUXBASE_BASE_URL` when that is unset),
+- any entry of `cors.allowed_origins` (a `*` entry grants nothing here),
+- any entry of `auth.allowed_redirect_origins`.
+
+Anything else is rejected with `400 REDIRECT_URL_NOT_ALLOWED`. The comparison is on the exact
+origin — scheme, host and port — so list each origin your front end is served from.
+`auth.allowed_redirect_origins: ["*"]` restores allowing any origin, which lets anyone have a
+reset link mailed to a host of their choosing.
+:::
+
 ## Magic Links
 
 ```typescript
