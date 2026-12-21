@@ -694,13 +694,20 @@ docker-build-docs: ## Build documentation Docker image
 	@echo "${YELLOW}Access at:${NC} http://localhost:8080"
 
 # Image flavor selection.
-#   FLAVOR=full (default): debian-slim runtime with OCR + ffmpeg + libvips image
+#   FLAVOR=full (default): debian-slim runtime with a shell, OCR + libvips image
 #                          transforms. Produces the default (unsuffixed) image.
-#   FLAVOR=lite:           distroless runtime, pure-Go static binary. No OCR,
-#                          no ffmpeg, no image transforms. Produces a -lite tag.
+#   FLAVOR=lite:           distroless runtime without a shell. No OCR, no image
+#                          transforms. Produces a -lite tag.
 # FLAVOR selects the go-builder config (CGO + build tags); the matching runtime
 # stage is selected via --target, so both must agree (enforced below).
+#
+# Optional capability switches for FLAVOR=full (ignored for lite):
+#   WITH_OCR=false    omit Tesseract OCR (scanned-document ingestion)
+#   WITH_VIPS=false   omit libvips storage image transformations
+# The build tags follow these switches, so the binary matches the image.
 FLAVOR ?= full
+WITH_OCR ?= true
+WITH_VIPS ?= true
 
 # Derive the tag suffix and target stage from FLAVOR.
 ifeq ($(FLAVOR),full)
@@ -714,9 +721,11 @@ $(error Unsupported FLAVOR "$(FLAVOR)" — expected "full" or "lite")
 endif
 
 docker-build: ## Build Docker image (FLAVOR=full|lite, default full)
-	@echo "${YELLOW}Building Docker image $(DOCKER_IMAGE):$(VERSION)$(FLAVOR_SUFFIX) [flavor=$(FLAVOR)]...${NC}"
+	@echo "${YELLOW}Building Docker image $(DOCKER_IMAGE):$(VERSION)$(FLAVOR_SUFFIX) [flavor=$(FLAVOR), ocr=$(WITH_OCR), vips=$(WITH_VIPS)]...${NC}"
 	@docker build \
 		--build-arg FLAVOR=$(FLAVOR) \
+		--build-arg WITH_OCR=$(WITH_OCR) \
+		--build-arg WITH_VIPS=$(WITH_VIPS) \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg COMMIT=$(COMMIT) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
@@ -727,9 +736,11 @@ docker-build: ## Build Docker image (FLAVOR=full|lite, default full)
 	@echo "${GREEN}Docker image built: $(DOCKER_IMAGE):$(VERSION)$(FLAVOR_SUFFIX)${NC}"
 
 docker-build-production: ## Build production Docker image with admin UI (FLAVOR=full|lite)
-	@echo "${YELLOW}Building production Docker image with admin UI [flavor=$(FLAVOR)]...${NC}"
+	@echo "${YELLOW}Building production Docker image with admin UI [flavor=$(FLAVOR), ocr=$(WITH_OCR), vips=$(WITH_VIPS)]...${NC}"
 	@docker build \
 		--build-arg FLAVOR=$(FLAVOR) \
+		--build-arg WITH_OCR=$(WITH_OCR) \
+		--build-arg WITH_VIPS=$(WITH_VIPS) \
 		--build-arg VERSION=$(VERSION) \
 		--build-arg COMMIT=$(COMMIT) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
@@ -739,7 +750,7 @@ docker-build-production: ## Build production Docker image with admin UI (FLAVOR=
 		-f Dockerfile .
 	@echo "${GREEN}Production Docker image built: $(DOCKER_IMAGE):$(VERSION)$(FLAVOR_SUFFIX)${NC}"
 
-docker-build-full: ## Build the full Docker image (OCR + ffmpeg + libvips)
+docker-build-full: ## Build the full Docker image (OCR + libvips)
 	@$(MAKE) docker-build-production FLAVOR=full
 
 docker-build-lite: ## Build the lite Docker image (distroless, no media deps)

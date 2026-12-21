@@ -10,20 +10,23 @@
 # What this verifies (the "does the Fluxbase setup actually work?" check):
 #   1. GET /health returns 200 with status=ok AND database=connected.
 #   2. GET / returns 200 (root health, DB-ready).
-#   3. The server startup logs reflect the expected flavor:
-#        - full: contains "OCR service initialized" (Tesseract available)
-#        - lite: contains "Image transformations" absent AND no "OCR service
-#                initialized" (OCR/media self-disabled).
-#   4. (full only) a signed-URL image transform request is wired (we do not
-#      upload here — just confirm the storage config endpoint responds), so we
-#      don't assert transform success in this lightweight probe; that is covered
-#      by the Go unit tests per build tag.
-#   5. An edge function is created and invoked, and must return a value
+#   3. The running container matches the image flavor under test:
+#        - GET /api/v1/storage/config/transforms reports enabled=true for
+#          full (libvips) and enabled=false for lite.
+#        - full: libvips initializes ("Image transformations enabled") and
+#          Tesseract is present in the container.
+#        - lite: the image variant label is "lite" and the logs do not claim
+#          "Image transformations enabled" or "OCR service initialized".
+#   4. An edge function is created and invoked, and must return a value
 #      computed by the Deno runtime. Both flavors ship Deno and it has to
-#      actually start: the lite image shipped without libgcc_s.so.1, so
+#      actually start: the lite image once shipped without libgcc_s.so.1, so
 #      /health stayed green while every function and job invocation failed
 #      with "exit status 127". Needs the service role key from the stack's env
 #      file (--env-file deploy/.smoke.env).
+#   5. Nothing is uploaded here, so an actual resize is not asserted by this
+#      lightweight probe; real-image transform coverage lives in
+#      internal/storage/transform_real_test.go (vips build) and the download
+#      path in test/e2e/storage_transform_test.go.
 #
 # Fails fast on the first broken expectation. Exits non-zero on failure.
 
@@ -40,6 +43,7 @@ BASE_URL="http://localhost:8080"
 COMPOSE_FILES=( -f deploy/docker-compose.yml -f deploy/docker-compose.smoke.yml )
 ENV_FILES=()
 SCRATCH=$(mktemp -d)
+STACK_LOG="$SCRATCH/stack.log"
 trap 'rm -rf "$SCRATCH"' EXIT
 TIMEOUT=300  # seconds to wait for /health (a fresh stack runs ~150 migrations)
 
@@ -86,8 +90,21 @@ info() { echo "${YELLOW}… $1${NC}"; }
 
 dump_logs() {
     echo "${YELLOW}--- stack logs (tail) ---${NC}" >&2
-    docker compose "${COMPOSE_FILES[@]}" logs --tail=100 fluxbase 2>&1 | tail -100 >&2 || true
+    refresh_stack_log
+    tail -100 "$STACK_LOG" >&2 2>/dev/null || true
 }
+
+# refresh_stack_log captures the Fluxbase container's log into a file. Every
+# check below greps that file: under `set -o pipefail`, piping the log into
+# `grep -q` reports a *found* match as a failure whenever the log is longer
+# than the pipe buffer, because grep exits on the match and the writer dies of
+# SIGPIPE (status 141).
+refresh_stack_log() {
+    docker compose "${COMPOSE_FILES[@]}" logs --no-color --tail=100000 fluxbase > "$STACK_LOG" 2>&1 || true
+}
+
+# has_log reports whether the captured stack log contains $1.
+has_log() { grep -aqF -- "$1" "$STACK_LOG"; }
 
 # --- 1. Health check (poll until ready or timeout) ----------------------------
 info "Waiting for Fluxbase health at $BASE_URL/health (flavor=$FLAVOR, up to ${TIMEOUT}s)..."
@@ -130,19 +147,42 @@ pass "GET / -> 2xx"
 
 # --- 3. Flavor-specific startup-log assertion --------------------------------
 info "Inspecting Fluxbase startup logs for flavor=$FLAVOR signals..."
-LOGS=$(docker compose "${COMPOSE_FILES[@]}" logs fluxbase 2>&1 || true)
+refresh_stack_log
+
+# Image transformations must be advertised only when the build can perform
+# them; clients use this flag to decide whether to request resized variants.
+TRANSFORMS=$(curl -fsS "$BASE_URL/api/v1/storage/config/transforms" 2>/dev/null || true)
+if [ -z "$TRANSFORMS" ]; then
+    fail "GET /api/v1/storage/config/transforms did not answer"
+    dump_logs
+    exit 1
+fi
 
 if [ "$FLAVOR" = "full" ]; then
-    # Full image has Tesseract installed. Whether OCR actually initializes
-    # depends on AI being enabled, so assert the absence of the lite-specific
-    # disable signal rather than the presence of OCR init. The key regression
-    # we guard against: the binary must NOT be the stub-only build. We check
-    # that tesseract is present in the running container.
+    # Full image: libvips build with Tesseract installed. Whether OCR actually
+    # initializes depends on AI being enabled, so assert the absence of the
+    # lite-specific disable signals rather than the presence of OCR init. The
+    # key regression we guard against: the binary must NOT be the stub-only
+    # build. Check tesseract in the container and libvips in the logs.
+    if echo "$TRANSFORMS" | grep -q '"enabled"[[:space:]]*:[[:space:]]*true'; then
+        pass "full: image transformations advertised"
+    else
+        fail "full: /storage/config/transforms does not report enabled=true: $TRANSFORMS"
+        dump_logs
+        exit 1
+    fi
+    if has_log "Image transformations enabled"; then
+        pass "full: libvips initialized (log)"
+    else
+        fail "full: no 'Image transformations enabled' log (stub build?)"
+        dump_logs
+        exit 1
+    fi
     if docker compose "${COMPOSE_FILES[@]}" exec -T fluxbase sh -c 'command -v tesseract' >/dev/null 2>&1; then
         pass "full: tesseract binary present in container"
     else
         # distroless has no sh; fall back to checking the log for OCR init.
-        if echo "$LOGS" | grep -q "OCR service initialized"; then
+        if has_log "OCR service initialized"; then
             pass "full: OCR service initialized (log)"
         else
             fail "full: tesseract not found and no 'OCR service initialized' log"
@@ -151,10 +191,9 @@ if [ "$FLAVOR" = "full" ]; then
         fi
     fi
 else
-    # Lite image must NOT contain tesseract (distroless, no apt). We cannot exec
-    # sh in distroless, so assert via logs: OCR should self-disable and the
-    # build must be the stub. The cleanest signal is that the image variant
-    # label is "lite".
+    # Lite image is the stub build (distroless, no apt). We cannot exec sh in
+    # distroless, so assert via the image label and the logs: it must not
+    # claim capabilities it does not have, and must say why.
     VARIANT=$(docker inspect "fluxbase-smoke:local-$FLAVOR" \
         --format '{{index .Config.Labels "org.opencontainers.image.variant"}}' 2>/dev/null || true)
     if [ "$VARIANT" = "lite" ]; then
@@ -163,6 +202,24 @@ else
         # If the label isn't reachable, fall back to confirming the binary runs
         # without the OCR libraries (acceptable soft check).
         echo "${YELLOW}! lite: variant label not inspectable ('$VARIANT'); skipping hard assertion${NC}"
+    fi
+    if echo "$TRANSFORMS" | grep -q '"enabled"[[:space:]]*:[[:space:]]*false'; then
+        pass "lite: image transformations not advertised"
+    else
+        fail "lite: /storage/config/transforms must report enabled=false: $TRANSFORMS"
+        dump_logs
+        exit 1
+    fi
+    if has_log "Image transformations enabled" || has_log "OCR service initialized"; then
+        fail "lite: logs claim libvips/OCR capabilities the stub build cannot provide"
+        dump_logs
+        exit 1
+    fi
+    pass "lite: logs do not claim libvips/OCR"
+    if has_log "this build has no libvips"; then
+        pass "lite: no-libvips warning logged"
+    else
+        echo "${YELLOW}! lite: expected 'this build has no libvips' warning not found (transforms disabled in config?)${NC}"
     fi
 fi
 

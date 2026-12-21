@@ -13,8 +13,8 @@
 #   2. Builds the fluxbase image from THIS PR's source (fluxbase-smoke:local)
 #      instead of pulling the published ghcr image — so the test exercises the
 #      PR's own code, not a stale release. The FLAVOR build arg selects full
-#      (debian-slim + OCR + ffmpeg + libvips) or lite (distroless, no media
-#      deps); the matching runtime stage is chosen via target.
+#      (debian-slim + OCR + libvips) or lite (distroless, no media deps); the
+#      matching runtime stage is chosen via target.
 #   3. Pins deterministic host ports so probes (scripts/smoke-test.sh) can hit
 #      a stable address across runs.
 #
@@ -45,9 +45,8 @@ services:
     ports:
       - '8080:8080'
     # A fresh stack applies ~150 declarative-schema migrations on first boot
-    # (~60-90s). Disable the inherited wget healthcheck (the lite image is
-    # distroless and has no wget anyway) and let scripts/smoke-test.sh poll
-    # GET /health with retries as the readiness gate.
+    # (~60-90s). Disable the inherited healthcheck and let scripts/smoke-test.sh
+    # poll GET /health with retries as the readiness gate instead.
     healthcheck:
       disable: true
 

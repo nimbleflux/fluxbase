@@ -23,11 +23,25 @@ node_modules
 .idea
 *.log
 
-# Build artifacts
-dist
-build
+# Build artifacts. Patterns without `**/` only match the context root, so a
+# bare `dist` let local builds under docs/, admin/ and the SDKs into the
+# context (docs/dist alone can exceed 600MB).
+**/dist
+**/build
+**/.astro
 *.test
-coverage
+coverage*
+
+# Generated embeds. They are always rebuilt inside the image by the
+# admin-builder stage; a stale local copy would be merged under the fresh
+# output because COPY --from merges directories.
+internal/adminui/dist
+internal/jobs/embedded_sdk.js
+internal/runtime/embedded_sdk.js
+
+# Local runtime data and workspaces no image stage consumes
+storage
+sdk-kotlin
 
 # Documentation
 *.md

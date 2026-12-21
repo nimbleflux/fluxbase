@@ -672,7 +672,7 @@ jobs:
               echo ''
               echo '**Server binary (tarball):** the \`fluxbase-server\` binaries build with the same'
               echo 'OCR and image-transform features as the Docker \`full\` image and link glibc.'
-              echo 'Install \`libvips\`, \`tesseract\` and \`ffmpeg\` on the host at runtime, or prefer'
+              echo 'Install \`libvips\` and \`tesseract\` on the host at runtime, or prefer'
               echo 'the Docker image, which bundles them.'
               echo ''
               echo '---'
@@ -1046,8 +1046,8 @@ jobs:
       fail-fast: false
       matrix:
         # Two image flavors from one Dockerfile:
-        #   full = default image (OCR + ffmpeg + libvips image transforms)
-        #   lite = smaller distroless image (no OCR/ffmpeg/transforms)
+        #   full = default image (OCR + libvips image transforms)
+        #   lite = smaller distroless image (no OCR/transforms)
         flavor: [full, lite]
         # arch MUST be a matrix key: if it only appears in include entries, all
         # includes merge into the same flavor combo and the last one wins

@@ -5,23 +5,32 @@
 # Two image flavors are produced from this single Dockerfile, selected by the
 # FLAVOR build argument:
 #
-#   FLAVOR=full (default):  debian:bookworm-slim runtime. Includes Tesseract
-#                           OCR, ffmpeg (for edge-function video transcoding),
-#                           and libvips-backed image transformations. Built with
-#                           `go build -tags "ocr vips"` and CGO_ENABLED=1.
-#                           Tag suffix: none (this is the default image).
+#   FLAVOR=full (default):  debian:bookworm-slim runtime with a shell. Includes
+#                           Tesseract OCR and libvips-backed image
+#                           transformations; both can be dropped independently
+#                           with WITH_OCR=false / WITH_VIPS=false. Built with
+#                           CGO_ENABLED=1 and the matching `ocr` / `vips` build
+#                           tags. Tag suffix: none (this is the default image).
 #
 #   FLAVOR=lite:            distroless/base-debian12 runtime. CGO-enabled glibc
 #                           binary (pg_query_go's C parser requires cgo) built
-#                           WITHOUT the ocr/vips tags. No OCR, no ffmpeg, no
-#                           image transforms (smaller than full). Capabilities
-#                           self-disable at runtime and report unavailable via
-#                           the API. Tag suffix: -lite.
+#                           WITHOUT the ocr/vips tags. No OCR, no image
+#                           transforms, no shell. Capabilities self-disable at
+#                           runtime and report unavailable via the API.
+#                           Tag suffix: -lite.
+#
+# The image ships no media tools for user code (no ffmpeg, no archive
+# utilities). Edge functions and jobs run in a sandbox that cannot spawn
+# subprocesses, so a binary in the image would be unreachable from them;
+# image resizing is available to user code through the storage transformation
+# API and through pure-JavaScript libraries inside the sandbox.
 #
 # Usage:
 #   Full (default, with admin UI):  docker build -t fluxbase:latest .
 #                                   (FLAVOR=full is the default; builds the
 #                                    final stage runtime-full.)
+#   Without OCR (image transforms kept):
+#                                   docker build --build-arg WITH_OCR=false .
 #   Lite (smaller, no media deps):  docker build --build-arg FLAVOR=lite \
 #                                          --target runtime-lite -t fluxbase:lite .
 #   Backend only (for testing):     docker build --target go-builder -t fluxbase:backend .
@@ -34,6 +43,8 @@
 # ------------------------------------------------------------------------------
 
 ARG FLAVOR=full
+ARG WITH_OCR=true
+ARG WITH_VIPS=true
 
 FROM denoland/deno:bin-2.6.4@sha256:6da792238fa246d07e7a4f4ade1ffe43bd8b72a0a7bebb5bc91d437734fd9d42 AS deno-bin
 
@@ -44,7 +55,18 @@ FROM oven/bun:1.4.5-debian@sha256:3dddea58e1f8f2240eca906b023fedb944f9a8352515a3
 
 WORKDIR /build
 
-# Copy all workspace files (excluding node_modules via .dockerignore)
+# Install Node.js first so the layer survives source changes (bun has
+# compatibility issues with the Vite build, which runs under Node).
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    set -eu; \
+    rm -f /etc/apt/apt.conf.d/docker-clean; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends nodejs npm; \
+    rm -rf /var/lib/apt/lists/*
+
+# Copy workspace manifests and sources (excluding node_modules via .dockerignore).
+# Only docs/package.json is needed here: it makes `docs` a resolvable workspace
+# for `bun install`. Nothing in the admin build imports the docs sources.
 COPY package.json bun.lock ./
 COPY sdk/ ./sdk/
 COPY sdk-react/ ./sdk-react/
@@ -52,7 +74,7 @@ COPY sdk-svelte/ ./sdk-svelte/
 COPY sdk-next/ ./sdk-next/
 COPY sdk-vue/ ./sdk-vue/
 COPY admin/ ./admin/
-COPY docs/ ./docs/
+COPY docs/package.json ./docs/package.json
 
 # Install dependencies (no-cache to avoid integrity issues)
 RUN bun install --no-cache
@@ -71,9 +93,6 @@ RUN bun run --cwd sdk-react build
 # (SDK exports point to dist/ which didn't exist during initial install)
 RUN bun install
 
-# Install Node.js for vite build (bun has compatibility issues with vite 7)
-RUN apt-get update && apt-get install -y --no-install-recommends nodejs npm && rm -rf /var/lib/apt/lists/*
-
 # Build admin UI (use npx with node for better vite compatibility)
 RUN cd /build/admin && bunx tsc -b && npx vite build
 
@@ -84,29 +103,24 @@ RUN cd /build/admin && bunx tsc -b && npx vite build
 FROM golang:1.26.12-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0 AS go-builder
 
 ARG FLAVOR=full
+ARG WITH_OCR=true
+ARG WITH_VIPS=true
 
 # Install build dependencies. CGO is required for BOTH flavors because
 # pg_query_go (used for SQL validation) compiles a C parser via cgo. The
-# Tesseract/Leptonica/libvips dev packages are only needed by the full flavor
-# (they back the OCR + image-transform code paths); the lite flavor omits them
-# and compiles without the `ocr vips` tags, so those code paths use their stubs.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    git \
-    make \
-    gcc \
-    g++ \
-    pkg-config \
-    ca-certificates \
-    && case "$FLAVOR" in \
-         full) apt-get install -y --no-install-recommends \
-                 libtesseract-dev \
-                 libleptonica-dev \
-                 libvips-dev \
-                 poppler-utils;; \
-         lite) ;; \
-         *) echo "Unsupported FLAVOR: $FLAVOR (expected 'full' or 'lite')" && exit 1;; \
-       esac \
-    && rm -rf /var/lib/apt/lists/*
+# Tesseract/Leptonica and libvips dev packages back the OCR and image-transform
+# code paths and are only installed when the corresponding capability is kept.
+# The lite flavor never carries them.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    set -eu; \
+    rm -f /etc/apt/apt.conf.d/docker-clean; \
+    if [ "$FLAVOR" = "lite" ]; then WITH_OCR=false; WITH_VIPS=false; fi; \
+    pkgs="git make gcc g++ pkg-config ca-certificates"; \
+    if [ "$WITH_OCR" = true ]; then pkgs="$pkgs libtesseract-dev libleptonica-dev"; fi; \
+    if [ "$WITH_VIPS" = true ]; then pkgs="$pkgs libvips-dev"; fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends $pkgs; \
+    rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
 
@@ -129,17 +143,19 @@ ARG VERSION=dev
 ARG COMMIT=unknown
 ARG BUILD_DATE=unknown
 
-# Build the Go binary.
-#   full: CGO enabled, glibc-native, OCR + vips build tags (Tesseract + libvips).
-#   lite: CGO enabled (pg_query_go needs the C parser), no OCR/vips tags so the
-#         stubs compile in. The lite binary is glibc-linked (NOT pure-static),
-#         so it runs on distroless/base-debian12 (glibc) but not on scratch.
-RUN set -eux; \
-    if [ "$FLAVOR" = "full" ]; then \
-      BUILD_TAGS="ocr vips"; \
-    else \
-      BUILD_TAGS=""; \
-    fi; \
+# Build the Go binary. Build tags follow the capabilities kept in the image:
+#   ocr   -> Tesseract (cgo)
+#   vips  -> libvips image transformations (cgo)
+# With neither tag the stub implementations compile in and the features
+# report unavailable at runtime. The binary is glibc-linked (NOT pure-static)
+# in every configuration.
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    set -eux; \
+    if [ "$FLAVOR" = "lite" ]; then WITH_OCR=false; WITH_VIPS=false; fi; \
+    case "$FLAVOR" in full|lite) ;; *) echo "Unsupported FLAVOR: $FLAVOR (expected 'full' or 'lite')" && exit 1;; esac; \
+    BUILD_TAGS=""; \
+    if [ "$WITH_OCR" = true ]; then BUILD_TAGS="ocr"; fi; \
+    if [ "$WITH_VIPS" = true ]; then BUILD_TAGS="${BUILD_TAGS:+$BUILD_TAGS }vips"; fi; \
     CGO_ENABLED=1 GOOS=linux go build \
       -tags "$BUILD_TAGS" \
       -ldflags="-w -s \
@@ -204,7 +220,7 @@ ARG COMMIT=unknown
 ARG BUILD_DATE=unknown
 
 LABEL maintainer="Fluxbase Team" \
-      description="Fluxbase - Production-Ready Backend-as-a-Service (lite, no OCR/ffmpeg/vips)" \
+      description="Fluxbase - Production-Ready Backend-as-a-Service (lite, no OCR/image transforms)" \
       version="${VERSION}" \
       commit="${COMMIT}" \
       build-date="${BUILD_DATE}" \
@@ -251,9 +267,11 @@ ENV FLUXBASE_SERVER_ADDRESS=:8080 \
     TMPDIR=/tmp
 
 EXPOSE 8080
-# No HEALTHCHECK: distroless has no shell/wget. Rely on external probes
-# (docker compose healthcheck / k8s liveness) hitting GET /livez, and k8s
-# readiness hitting GET /health for dependency-aware gating.
+# Built-in liveness probe: distroless has no shell or wget, so the server
+# checks itself (`fluxbase-server healthcheck` GETs /livez over loopback).
+# Kubernetes readiness should still hit GET /health for dependency-aware gating.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["fluxbase-server", "healthcheck"]
 
 USER nonroot:nonroot
 
@@ -263,7 +281,7 @@ ENTRYPOINT ["fluxbase-server"]
 
 
 # ------------------------------------------------------------------------------
-# Stage 3d: Full Production Runtime Image (glibc, with OCR/ffmpeg/vips)
+# Stage 3d: Full Production Runtime Image (glibc, with a shell)
 #
 # This is the FINAL stage (and therefore the default image produced by
 # `docker build` with no --target), preserving the historical default behavior.
@@ -274,6 +292,8 @@ FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d
 ARG VERSION=dev
 ARG COMMIT=unknown
 ARG BUILD_DATE=unknown
+ARG WITH_OCR=true
+ARG WITH_VIPS=true
 
 LABEL maintainer="Fluxbase Team" \
       description="Fluxbase - Production-Ready Backend-as-a-Service (full)" \
@@ -282,23 +302,30 @@ LABEL maintainer="Fluxbase Team" \
       build-date="${BUILD_DATE}" \
       org.opencontainers.image.variant="full"
 
-# Install runtime dependencies (OCR, media, image transforms)
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates \
-    tzdata \
-    curl \
-    gnupg \
-    tesseract-ocr \
-    tesseract-ocr-eng \
-    libtesseract5 \
-    libleptonica-dev \
-    libvips \
-    poppler-utils \
-    ffmpeg \
-    libstdc++6 \
-    wget \
-    unzip \
-    && rm -rf /var/lib/apt/lists/*
+# Runtime dependencies:
+#   tesseract-ocr   OCR for scanned/image document ingestion   (WITH_OCR)
+#   liblept5        Leptonica runtime library linked by the OCR code (cgo);
+#                   libtesseract5 depends on it, listed here because the
+#                   binary links liblept.so.5 directly
+#   poppler-utils   pdftoppm rasterizes PDF pages before OCR   (WITH_OCR)
+#   libvips         storage image transformations               (WITH_VIPS)
+#   curl            kept for checks and debugging from inside the container
+#                   (`docker exec <container> curl ...`): Compose health
+#                   checks in the wild, Wayli's for one, call it. It costs
+#                   about 1 MB because its dependencies are already here.
+# There is deliberately no wget, ffmpeg or unzip: the image's HEALTHCHECK is
+# the server's own `healthcheck` subcommand, and user code cannot start a
+# subprocess (see the top of this file).
+# Keep this list in step with the build tags in the go-builder stage.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    set -eu; \
+    rm -f /etc/apt/apt.conf.d/docker-clean; \
+    pkgs="ca-certificates tzdata libstdc++6 curl"; \
+    if [ "$WITH_OCR" = true ]; then pkgs="$pkgs tesseract-ocr tesseract-ocr-eng libtesseract5 liblept5 poppler-utils"; fi; \
+    if [ "$WITH_VIPS" = true ]; then pkgs="$pkgs libvips"; fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends $pkgs; \
+    rm -rf /var/lib/apt/lists/*
 
 COPY --from=deno-bin /deno /usr/local/bin/deno
 COPY --from=pgschema-fetcher /usr/local/bin/pgschema /usr/local/bin/pgschema
@@ -324,8 +351,10 @@ RUN /usr/local/bin/deno --version
 
 EXPOSE 8080
 
+# Same built-in probe as the lite image: no shell or wget is involved, so the
+# health check behaves identically across variants.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD wget -q --spider http://localhost:8080/livez || exit 1
+    CMD ["fluxbase-server", "healthcheck"]
 
 ENV FLUXBASE_SERVER_ADDRESS=:8080 \
     FLUXBASE_DEBUG=false \

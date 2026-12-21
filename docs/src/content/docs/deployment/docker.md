@@ -22,22 +22,39 @@ Fluxbase provides official Docker images with:
 Fluxbase ships two image variants from a single Dockerfile. The **full** image
 is the default (the unsuffixed tag); **lite** is opt-in via a `-lite` tag suffix.
 
-| Variant | Tag example | Base | Includes |
-| --- | --- | --- | --- |
-| **full** (default) | `:2026.8.7`, `:latest` | `debian:bookworm-slim` | Tesseract OCR, ffmpeg, libvips image transforms |
-| **lite** | `:2026.8.7-lite`, `:latest-lite` | distroless (`base-debian12`) | None of the above (~80–120MB) |
+| Variant | Tag example | Base | Includes | Download | On disk |
+| --- | --- | --- | --- | --- | --- |
+| **full** (default) | `:2026.8.7`, `:latest` | `debian:bookworm-slim` | Shell; OCR (Tesseract); image transformations (libvips) | ~185 MB | ~511 MB |
+| **lite** | `:2026.8.7-lite`, `:latest-lite` | distroless (`base-debian12`) | None of the above, and no shell | ~95 MB | ~261 MB |
+
+Sizes are for the `linux/amd64` images: "download" is the compressed size
+pulled from the registry and "on disk" is the unpacked image. Both variants
+include the Deno runtime for edge functions and jobs and `pgschema` for
+declarative schemas. Neither includes ffmpeg, wget or unzip; the full image
+keeps `curl` for checks and debugging from inside the container. User code
+cannot start subprocesses at all, so media work is done in JavaScript (see
+[Jobs: image processing](/guides/jobs/#image-processing)).
 
 ### Which should I use?
 
-- **full** — the safe default. Use this if you rely on any of: scanned/image
-  PDF ingestion in AI knowledge bases (OCR), edge functions or jobs that
-  transcode video (ffmpeg), or storage image transformations (resize/reformat
-  via libvips).
-- **lite** — the smaller footprint. Best when you don't need OCR, ffmpeg, or
-  image transforms. Missing capabilities self-disable at runtime: the service
-  starts normally, logs a warning, and the relevant endpoints report
-  unavailable (e.g. the knowledge-base capabilities endpoint returns
-  `ocr_available: false`).
+- **full** — the safe default. Use this if you rely on either of: OCR for
+  scanned or image-based PDFs in AI knowledge bases, or storage image
+  transformations (resize/reformat via libvips). It also has a shell, which
+  makes `docker exec` debugging possible.
+- **lite** — half the download and a smaller attack surface: no shell, no
+  package manager, and none of the image-processing libraries. Best when you
+  don't need OCR or image transforms. Missing capabilities self-disable at
+  runtime: the service starts normally, logs a warning, `GET
+  /api/v1/storage/config/transforms` reports `"enabled": false`, and image-based
+  PDFs are rejected with a clear message instead of being indexed empty.
+
+:::caution
+`-lite` images published up to and including `2026.12.3` cannot start the Deno
+runtime, so every edge function invocation and Deno job on them fails with
+`Execution failed: exit status 127` (the image lacked the `libgcc_s.so.1`
+shared library; `/health` stayed green). This is fixed in the next release. On
+an older `-lite` tag, switch to the full image if you run functions or jobs.
+:::
 
 ```bash
 # Default (full)
@@ -46,6 +63,39 @@ docker pull ghcr.io/nimbleflux/fluxbase:latest
 # Lite
 docker pull ghcr.io/nimbleflux/fluxbase:latest-lite
 ```
+
+### Health checks
+
+Both images define the same built-in health check, which needs neither a shell
+nor wget:
+
+```bash
+fluxbase-server healthcheck   # GETs /livez over loopback; exit code 0 when healthy
+```
+
+It takes the port from `FLUXBASE_SERVER_ADDRESS` and accepts `-url` and
+`-timeout`. Use it for Compose health checks:
+
+```yaml
+healthcheck:
+  test: ["CMD", "fluxbase-server", "healthcheck"]
+```
+
+Kubernetes liveness and readiness probes should be HTTP GETs against `/livez`
+and `/health`.
+
+### Building without OCR or image transforms
+
+OCR and libvips account for about a third of the full image. If you build from
+source and need neither, they are independent build arguments:
+
+```bash
+docker build --build-arg WITH_OCR=false --build-arg WITH_VIPS=false -t fluxbase .
+```
+
+This keeps the Debian base (shell included) and gives a ~120 MB download. The
+two features then self-disable exactly as they do on lite. The `-lite` tag
+(`FLAVOR=lite`, target `runtime-lite`) always builds without them.
 
 ## Quick Start
 
@@ -269,7 +319,9 @@ services:
       - fluxbase-network
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
+      # The server probes its own liveness endpoint (/livez, no database access).
+      # Works for both image variants: the lite image ships no shell or wget.
+      test: ["CMD", "fluxbase-server", "healthcheck"]
       interval: 30s
       timeout: 5s
       retries: 3
