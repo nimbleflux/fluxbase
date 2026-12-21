@@ -132,7 +132,10 @@ func TestStorageTransform_GetConfig(t *testing.T) {
 	var result map[string]interface{}
 	resp.JSON(&result)
 
-	assert.True(t, result["enabled"].(bool), "transforms should be enabled")
+	// Advertised only when the configuration asks for it and this build has
+	// libvips; the test binary usually carries no vips build tag.
+	assert.Equal(t, storage.VipsAvailable(), result["enabled"],
+		"transforms must be advertised only when this build can perform them")
 	assert.Equal(t, float64(80), result["default_quality"], "default quality should be 80")
 	assert.Equal(t, float64(4096), result["max_width"], "max width should be 4096")
 	assert.Equal(t, float64(4096), result["max_height"], "max height should be 4096")
