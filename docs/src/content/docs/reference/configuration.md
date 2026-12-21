@@ -773,6 +773,7 @@ When enabled, adaptive trust skips CAPTCHA challenges for low-risk users based o
 | `FLUXBASE_AI_MAX_ROWS_PER_QUERY`     | Max rows returned per query           | `1000`       | `1000`          |
 | `FLUXBASE_AI_CONVERSATION_CACHE_TTL` | TTL for conversation cache            | `30m`        | `1h`            |
 | `FLUXBASE_AI_MAX_CONVERSATION_TURNS` | Max turns per conversation            | `50`         | `50`            |
+| `FLUXBASE_AI_CHAT_MAX_MESSAGE_SIZE`  | Max bytes of one inbound chat WebSocket message | `1048576` | `4194304`       |
 | `FLUXBASE_AI_RAG_GRAPH_BOOST_WEIGHT` | Weight for entity matches vs vector similarity (0.0-1.0) | `0` | `0.5` |
 
 **AI Provider Configuration:**

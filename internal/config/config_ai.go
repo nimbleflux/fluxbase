@@ -21,6 +21,11 @@ type AIConfig struct {
 	MaxConversationTurns int           `mapstructure:"max_conversation_turns"` // Max turns per conversation
 	SyncAllowedIPRanges  []string      `mapstructure:"sync_allowed_ip_ranges"` // IP CIDR ranges allowed to sync chatbots
 
+	// ChatMaxMessageSize caps one inbound message of the AI chat WebSocket in
+	// bytes. Inbound messages are otherwise unbounded, which lets a client
+	// exhaust server memory with a single large one.
+	ChatMaxMessageSize int64 `mapstructure:"chat_max_message_size"` // Default: 1 MiB, see DefaultAIChatMaxMessageSize
+
 	// Provider Configuration (read-only in dashboard when set)
 	// If ProviderType is set, a config-based provider will be added to the list
 	ProviderType  string `mapstructure:"provider_type"`  // Provider type: openai, azure, ollama, anthropic
@@ -154,5 +159,22 @@ func (ac *AIConfig) Validate() error {
 		}
 	}
 
+	if ac.ChatMaxMessageSize < 0 {
+		return fmt.Errorf("chat_max_message_size must not be negative, got: %d", ac.ChatMaxMessageSize)
+	}
+
 	return nil
+}
+
+// DefaultAIChatMaxMessageSize is the default cap on one inbound message of the
+// AI chat WebSocket. A message is a prompt in a small JSON envelope.
+const DefaultAIChatMaxMessageSize = 1024 * 1024
+
+// GetChatMaxMessageSize returns the cap on one inbound AI chat WebSocket
+// message, falling back to DefaultAIChatMaxMessageSize when unset.
+func (ac *AIConfig) GetChatMaxMessageSize() int64 {
+	if ac != nil && ac.ChatMaxMessageSize > 0 {
+		return ac.ChatMaxMessageSize
+	}
+	return DefaultAIChatMaxMessageSize
 }

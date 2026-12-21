@@ -319,7 +319,8 @@ func setDefaults() {
 	viper.SetDefault("ai.query_timeout", "30s")          // 30 second query timeout
 	viper.SetDefault("ai.max_rows_per_query", 1000)      // Max 1000 rows per query
 	viper.SetDefault("ai.conversation_cache_ttl", "30m") // 30 minute cache TTL
-	viper.SetDefault("ai.max_conversation_turns", 50)    // Max 50 turns per conversation
+	viper.SetDefault("ai.chat_max_message_size", DefaultAIChatMaxMessageSize)
+	viper.SetDefault("ai.max_conversation_turns", 50) // Max 50 turns per conversation
 	viper.SetDefault("ai.sync_allowed_ip_ranges", []string{
 		"172.16.0.0/12",  // Docker default bridge networks
 		"10.0.0.0/8",     // Private networks (AWS VPC, etc.)

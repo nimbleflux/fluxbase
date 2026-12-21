@@ -573,6 +573,7 @@ Git pre-commit hooks automatically run:
 ### Email
 
 - **HTML escaping**: All dynamic values in email templates pass through `html.EscapeString` to prevent injection
+- **Chat socket**: `internal/ai/chat_handler.go` caps one inbound WebSocket message at `ai.chat_max_message_size` (default 1 MiB, `config.DefaultAIChatMaxMessageSize`); the websocket library applies no limit of its own and realtime sets its own (`realtime.max_message_size`). `chat_handler_limit_test.go` runs the handler behind a real listener — the cap can only be observed on a live connection.
 - **Reset-link destinations**: `internal/auth/password_reset.go` accepts a `redirect_to` only when its origin (scheme, host, port; default port and case ignored) is the public base URL, an entry of `cors.allowed_origins` (never `*`), or of `auth.allowed_redirect_origins`; anything else is `400 REDIRECT_URL_NOT_ALLOWED`. A new list-valued key needs a `viper.SetDefault` entry in `internal/config/config_defaults.go`, or its `FLUXBASE_*` env var is silently ignored.
 
 ### SSRF Protection

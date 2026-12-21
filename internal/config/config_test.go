@@ -2390,3 +2390,19 @@ func TestLoad_AuthAllowedRedirectOriginsFromEnv(t *testing.T) {
 	assert.Equal(t, []string{"https://a.example.com", " https://b.example.com:8443"}, cfg.Auth.AllowedRedirectOrigins)
 	require.NoError(t, cfg.Auth.Validate())
 }
+
+func TestAIConfig_GetChatMaxMessageSize(t *testing.T) {
+	defaultSize := int64(DefaultAIChatMaxMessageSize)
+	assert.Equal(t, defaultSize, (*AIConfig)(nil).GetChatMaxMessageSize())
+	assert.Equal(t, defaultSize, (&AIConfig{}).GetChatMaxMessageSize())
+	assert.Equal(t, int64(4096), (&AIConfig{ChatMaxMessageSize: 4096}).GetChatMaxMessageSize())
+	// A negative value never lifts the cap, and is also a configuration error.
+	assert.Equal(t, defaultSize, (&AIConfig{ChatMaxMessageSize: -1}).GetChatMaxMessageSize())
+
+	cfg := AIConfig{
+		ChatbotsDir: "./chatbots", DefaultMaxTokens: 4096, QueryTimeout: 30 * time.Second,
+		MaxRowsPerQuery: 1000, ConversationCacheTTL: 30 * time.Minute, MaxConversationTurns: 50,
+		ChatMaxMessageSize: -1,
+	}
+	assert.ErrorContains(t, cfg.Validate(), "chat_max_message_size must not be negative")
+}

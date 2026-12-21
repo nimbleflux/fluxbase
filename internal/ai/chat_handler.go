@@ -295,8 +295,21 @@ func (h *ChatHandler) HandleWebSocket(c fiber.Ctx) error {
 	return websocket.New(h.handleConnection)(c)
 }
 
+// maxMessageSize is the cap on one inbound chat message in bytes.
+func (h *ChatHandler) maxMessageSize() int64 {
+	if h.config != nil {
+		return h.config.GetChatMaxMessageSize()
+	}
+	return config.DefaultAIChatMaxMessageSize
+}
+
 // handleConnection handles an individual WebSocket connection
 func (h *ChatHandler) handleConnection(c *websocket.Conn) {
+	// Cap inbound message size so one large message cannot exhaust server
+	// memory; the websocket library applies no limit of its own. A message
+	// over the cap fails the read and the library closes with 1009.
+	c.SetReadLimit(h.maxMessageSize())
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 

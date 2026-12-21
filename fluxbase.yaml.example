@@ -456,6 +456,7 @@ ai:
   max_rows_per_query: 1000              # FLUXBASE_AI_MAX_ROWS_PER_QUERY - Max rows per database query
   conversation_cache_ttl: "30m"         # FLUXBASE_AI_CONVERSATION_CACHE_TTL - Conversation cache TTL
   max_conversation_turns: 50            # FLUXBASE_AI_MAX_CONVERSATION_TURNS - Max conversation turns
+  chat_max_message_size: 1048576        # FLUXBASE_AI_CHAT_MAX_MESSAGE_SIZE - Max bytes of one inbound chat WebSocket message
 
   # IP ranges allowed to sync chatbots via API
   sync_allowed_ip_ranges:               # FLUXBASE_AI_SYNC_ALLOWED_IP_RANGES - Allowed IPs for chatbot sync (comma-separated)
