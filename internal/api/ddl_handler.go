@@ -433,7 +433,8 @@ func (h *DDLHandler) ListSchemas(c fiber.Ctx) error {
 		Name  string `json:"name"`
 		Owner string `json:"owner"`
 	}
-	var result []schemaInfo
+	// Empty lists are [], not null: clients iterate them.
+	result := make([]schemaInfo, 0)
 	for _, schema := range schemas {
 		// Skip system schemas
 		if schema == "information_schema" || schema == "pg_catalog" || schema == "pg_toast" {
@@ -451,7 +452,7 @@ func (h *DDLHandler) ListSchemas(c fiber.Ctx) error {
 				"jobs": true, "ai": true, "rpc": true, "mcp": true,
 				"realtime": true, "branching": true, "logging": true, "platform": true,
 			}
-			var filtered []schemaInfo
+			filtered := make([]schemaInfo, 0)
 			for _, s := range result {
 				if tenantVisible[s.Name] {
 					filtered = append(filtered, s)

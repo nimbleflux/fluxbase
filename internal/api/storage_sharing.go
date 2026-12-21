@@ -221,7 +221,7 @@ func (h *StorageHandler) ListShares(c fiber.Ctx) error {
 		CreatedAt  time.Time `json:"created_at"`
 	}
 
-	var shares []Share
+	shares := make([]Share, 0)
 	for rows.Next() {
 		var share Share
 		if err := rows.Scan(&share.UserID, &share.Permission, &share.CreatedAt); err != nil {

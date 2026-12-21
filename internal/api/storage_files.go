@@ -659,7 +659,8 @@ func (h *StorageHandler) ListFiles(c fiber.Ctx) error {
 		UpdatedAt time.Time              `json:"updated_at"`
 	}
 
-	var objects []StorageObject
+	// An empty bucket lists [], not null: clients iterate it.
+	objects := make([]StorageObject, 0)
 	var prefixes []string
 
 	if delimiter != "" {

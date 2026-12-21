@@ -473,7 +473,8 @@ func (h *DDLHandler) ListTables(c fiber.Ctx) error {
 		Schema string `json:"schema"`
 		Name   string `json:"name"`
 	}
-	var tables []tableInfo
+	// An empty schema lists [], not null: clients iterate it.
+	tables := make([]tableInfo, 0)
 
 	for _, schema := range schemasToQuery {
 		var dbTables []database.TableInfo

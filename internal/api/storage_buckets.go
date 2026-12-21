@@ -340,7 +340,8 @@ func (h *StorageHandler) ListBuckets(c fiber.Ctx) error {
 		UpdatedAt        time.Time `json:"updated_at"`
 	}
 
-	var buckets []Bucket
+	// An empty list is [], not null: clients iterate it.
+	buckets := make([]Bucket, 0)
 	for rows.Next() {
 		var b Bucket
 		if err := rows.Scan(&b.ID, &b.Name, &b.Public, &b.AllowedMimeTypes, &b.MaxFileSize, &b.CreatedAt, &b.UpdatedAt); err != nil {
