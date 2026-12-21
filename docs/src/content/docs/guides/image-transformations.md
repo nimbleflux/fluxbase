@@ -17,10 +17,13 @@ Image transformations are applied at download time:
 Original files remain unchanged. Transformed images can be cached for performance.
 
 :::note
-Image transformations require the **full** Docker image (the default,
-unsuffixed tag, e.g. `ghcr.io/nimbleflux/fluxbase:latest`). The `-lite` image
-is built without libvips and cannot transform images — transform requests will
-return an error. If you need transformations, use the full image.
+Image transformations require a build with libvips: the **full** Docker image
+(the default, unsuffixed tag, e.g. `ghcr.io/nimbleflux/fluxbase:latest`). The
+`-lite` image, and any build made without the `vips` tag, cannot transform
+images. On those, `GET /api/v1/storage/config/transforms` reports
+`"enabled": false` and a transform request returns the **original, unresized
+image** rather than an error. Check that endpoint before relying on transformed
+dimensions. If you need transformations, use the full image.
 :::
 
 ## Query Parameters
@@ -34,6 +37,13 @@ Add these parameters to any storage file URL:
 | `format` | `fmt` | Output format | `fmt=webp` |
 | `quality` | `q` | Quality 1-100 (default: 80) | `q=85` |
 | `fit` | - | Fit mode (see below) | `fit=cover` |
+
+Requested dimensions are rounded to the nearest multiple of `bucket_size`
+(50 px by default, see [Configuration](#configuration)) so that nearby requests
+share one cached variant: `w=320` produces a 300 px wide image. Request
+multiples of 50, or lower `bucket_size`, when exact sizes matter. When only one
+dimension is given, the other follows the image's aspect ratio and is not
+rounded.
 
 ### Examples
 
@@ -61,7 +71,7 @@ The `fit` parameter controls how images are resized to match target dimensions:
 | Mode | Description | Use Case |
 |------|-------------|----------|
 | `cover` | Fill target dimensions, crop excess | Thumbnails, profile pictures |
-| `contain` | Fit within dimensions, letterbox | Product images, galleries |
+| `contain` | Fit within dimensions (one side ends up smaller than requested; nothing is padded) | Product images, galleries |
 | `fill` | Stretch to fill exactly (may distort) | Backgrounds |
 | `inside` | Scale down only, never up | Ensure images aren't enlarged |
 | `outside` | Scale to be at least target size | Cover backgrounds |
@@ -77,7 +87,7 @@ Result: 200×200 (cropped from center)
 
 # contain - fits within 200x200, maintains aspect ratio
 ?w=200&h=200&fit=contain
-Result: 200×150 (with letterboxing if background added)
+Result: 200×150 (the image is smaller than the box; no padding is added)
 
 # fill - stretches to exactly 200x200
 ?w=200&h=200&fit=fill
@@ -270,7 +280,7 @@ storage:
 | `FLUXBASE_STORAGE_TRANSFORMS_MAX_WIDTH` | Max width | `4096` |
 | `FLUXBASE_STORAGE_TRANSFORMS_MAX_HEIGHT` | Max height | `4096` |
 | `FLUXBASE_STORAGE_TRANSFORMS_MAX_TOTAL_PIXELS` | Max total pixels | `16000000` |
-| `FLUXBASE_STORAGE_TRANSFORMS_BUCKET_SIZE` | Dimension rounding | `50` |
+| `FLUXBASE_STORAGE_TRANSFORMS_BUCKET_SIZE` | Requested dimensions are rounded to this multiple (px); `1` disables rounding | `50` |
 | `FLUXBASE_STORAGE_TRANSFORMS_RATE_LIMIT` | Transforms/min/user | `60` |
 | `FLUXBASE_STORAGE_TRANSFORMS_TIMEOUT` | Max transform duration | `30s` |
 | `FLUXBASE_STORAGE_TRANSFORMS_MAX_CONCURRENT` | Max concurrent transforms | `4` |

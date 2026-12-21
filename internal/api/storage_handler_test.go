@@ -3,6 +3,7 @@ package api
 import (
 	"io"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -225,7 +226,9 @@ func TestStorageHandler_GetTransformConfig_Enabled(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	bodyStr := string(body)
 
-	assert.Contains(t, bodyStr, `"enabled":true`)
+	// Transforms are only advertised when this build can perform them (libvips
+	// compiled in): clients use this flag to decide whether to request resizes.
+	assert.Contains(t, bodyStr, `"enabled":`+strconv.FormatBool(storage.VipsAvailable()))
 	assert.Contains(t, bodyStr, `"default_quality":80`)
 	assert.Contains(t, bodyStr, `"max_width":4096`)
 	assert.Contains(t, bodyStr, `"max_height":4096`)
@@ -448,7 +451,7 @@ func TestGetTransformConfig_AllFields(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	bodyStr := string(body)
 
-	assert.Contains(t, bodyStr, `"enabled":true`)
+	assert.Contains(t, bodyStr, `"enabled":`+strconv.FormatBool(storage.VipsAvailable()))
 	assert.Contains(t, bodyStr, `"default_quality":90`)
 	assert.Contains(t, bodyStr, `"max_width":3840`)
 	assert.Contains(t, bodyStr, `"max_height":2160`)

@@ -58,6 +58,12 @@ func ShutdownVips() {
 	vips.Shutdown()
 }
 
+// VipsAvailable reports whether this build can transform images (libvips is
+// compiled in). Builds without it must not advertise image transformations.
+func VipsAvailable() bool {
+	return true
+}
+
 // ValidateOptions validates and normalizes transform options
 func (t *ImageTransformer) ValidateOptions(opts *TransformOptions) error {
 	if opts == nil {
@@ -214,11 +220,11 @@ func (t *ImageTransformer) Transform(data io.Reader, contentType string, opts *T
 				}
 			}
 		} else if opts.Fit == FitFill {
-			// Stretch to exactly fit - resize width and height separately
-			if err := image.Resize(hScale, vips.KernelLanczos3); err != nil {
-				return nil, fmt.Errorf("%w: resize width failed: %v", ErrTransformFailed, err)
+			// Stretch to exactly the target: each axis is scaled independently
+			// (Resize alone keeps the aspect ratio, which left the height wrong).
+			if err := image.ResizeWithVScale(hScale, vScale, vips.KernelLanczos3); err != nil {
+				return nil, fmt.Errorf("%w: resize failed: %v", ErrTransformFailed, err)
 			}
-			// Note: vips Resize only does uniform scaling, for true stretch we'd need more complex handling
 		} else {
 			// For contain, inside, outside - uniform scaling
 			scale := min(hScale, vScale)
