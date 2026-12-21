@@ -183,8 +183,8 @@ func (h *StorageHandler) AuthorizeUploadWrite(c fiber.Ctx, bucket, key, contentT
 			}
 			return &uploadProbeResult{createdPlaceholder: false}, nil
 		case pgForeignKeyViolationCode:
-			// Placeholder insert violates objects -> buckets FK: bucket absent.
-			return nil, &authzProbeError{status: fiber.StatusNotFound, message: "bucket does not exist", code: ErrCodeNotFound}
+			// Placeholder insert violates a foreign key on storage.objects.
+			return nil, uploadForeignKeyError(perr.err)
 		}
 	}
 	return nil, perr
@@ -301,6 +301,34 @@ const (
 	pgUniqueViolationCode     = "23505"
 	pgForeignKeyViolationCode = "23503"
 )
+
+// Foreign keys on storage.objects (names from the declarative schema).
+const (
+	objectsBucketFK = "objects_bucket_id_fkey"
+	objectsOwnerFK  = "objects_owner_id_fkey"
+)
+
+// uploadForeignKeyError maps a foreign-key violation on the upload placeholder
+// insert to a response. The placeholder row carries both the bucket and the
+// owner; reporting every violation as "bucket does not exist" sent operators
+// looking for a missing bucket when the actual problem was the caller's
+// identity (for example a dashboard token, which is not an application user).
+func uploadForeignKeyError(err error) *authzProbeError {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.ConstraintName {
+		case objectsBucketFK:
+			return &authzProbeError{status: fiber.StatusNotFound, message: "bucket does not exist", code: ErrCodeNotFound}
+		case objectsOwnerFK:
+			return &authzProbeError{
+				status:  fiber.StatusForbidden,
+				message: "uploads require an application user or a client key; this credential cannot own objects",
+				code:    ErrCodeAccessDenied,
+			}
+		}
+	}
+	return &authzProbeError{status: fiber.StatusBadRequest, message: "invalid upload request", code: ErrCodeInvalidInput}
+}
 
 // validateBucketForUpload checks that the bucket exists and that the declared
 // upload size and content type respect the bucket's max_file_size and
@@ -489,7 +517,7 @@ func (h *StorageHandler) authorizeUploadIntent(c fiber.Ctx, bucket, key, content
 		}
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == pgForeignKeyViolationCode {
-			return &authzProbeError{status: fiber.StatusNotFound, message: "bucket does not exist", code: ErrCodeNotFound}
+			return uploadForeignKeyError(err)
 		}
 		return internalProbeError(err)
 	}

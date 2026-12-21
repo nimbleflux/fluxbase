@@ -108,6 +108,12 @@ func (h *ClientKeyHandler) ListClientKeys(c fiber.Ctx) error {
 		return SendInternalError(c, "Failed to list client keys")
 	}
 
+	// A nil slice encodes as JSON `null`; clients iterate the result, so an
+	// empty list must be `[]`.
+	if clientKeys == nil {
+		clientKeys = []auth.ClientKey{}
+	}
+
 	return c.JSON(clientKeys)
 }
 
