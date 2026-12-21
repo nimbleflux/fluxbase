@@ -24,7 +24,7 @@ is the default (the unsuffixed tag); **lite** is opt-in via a `-lite` tag suffix
 
 | Variant | Tag example | Base | Includes | Download | On disk |
 | --- | --- | --- | --- | --- | --- |
-| **full** (default) | `:2026.8.7`, `:latest` | `debian:bookworm-slim` | Shell; OCR (Tesseract); image transformations (libvips) | ~185 MB | ~511 MB |
+| **full** (default) | `:2026.8.7`, `:latest` | `debian:bookworm-slim` | Shell; OCR (Tesseract); image transformations (libvips) | ~185 MB | ~512 MB |
 | **lite** | `:2026.8.7-lite`, `:latest-lite` | distroless (`base-debian12`) | None of the above, and no shell | ~95 MB | ~261 MB |
 
 Sizes are for the `linux/amd64` images: "download" is the compressed size
@@ -96,6 +96,32 @@ docker build --build-arg WITH_OCR=false --build-arg WITH_VIPS=false -t fluxbase 
 This keeps the Debian base (shell included) and gives a ~120 MB download. The
 two features then self-disable exactly as they do on lite. The `-lite` tag
 (`FLAVOR=lite`, target `runtime-lite`) always builds without them.
+
+### Full capabilities on distroless (build it yourself)
+
+Debian is in the full image for its shell and package manager only. Every
+native library the server needs (libvips, Tesseract and their dependencies)
+can be collected at build time instead. The `runtime-full-distroless` stage
+does that, with the same capabilities as the full image on the same
+distroless base as lite:
+
+```bash
+make docker-build FLAVOR=distroless
+# or
+docker build --target runtime-full-distroless -t fluxbase:distroless .
+```
+
+| Variant | On disk | Download | Shell and `curl` in the container |
+| --- | --- | --- | --- |
+| full (Debian) | ~512 MB | ~175 MiB | yes |
+| distroless full | ~426 MB | ~152 MiB | no |
+
+It is not published and still experimental: CI builds it and it has been
+exercised end to end (OCR ingestion, image transformations, edge functions),
+but only on `linux/amd64`. Before choosing it over the full image, check
+that nothing in your tooling runs a shell or `curl` inside the container:
+use `fluxbase-server healthcheck` for health checks and the HTTP endpoints
+for everything else.
 
 ## Quick Start
 

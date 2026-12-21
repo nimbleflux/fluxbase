@@ -33,12 +33,16 @@
 #                                   docker build --build-arg WITH_OCR=false .
 #   Lite (smaller, no media deps):  docker build --build-arg FLAVOR=lite \
 #                                          --target runtime-lite -t fluxbase:lite .
+#   Distroless with full capabilities (opt-in, not published):
+#                                   docker build --target runtime-full-distroless \
+#                                          -t fluxbase:distroless .
 #   Backend only (for testing):     docker build --target go-builder -t fluxbase:backend .
 #
 # NOTE: FLAVOR selects the go-builder's CGO/build-tag configuration, while the
 # --target flag selects which runtime stage is emitted. They must agree:
 #   FLAVOR=full  -> (no --target, or --target runtime-full)
 #   FLAVOR=lite  -> --target runtime-lite
+#   FLAVOR=full  -> --target runtime-full-distroless
 #
 # ------------------------------------------------------------------------------
 
@@ -274,6 +278,109 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["fluxbase-server", "healthcheck"]
 
 USER nonroot:nonroot
+
+VOLUME ["/app/storage", "/app/config", "/app/logs"]
+
+ENTRYPOINT ["fluxbase-server"]
+
+
+# ------------------------------------------------------------------------------
+# Stage 3c': Native libraries for the distroless full runtime (opt-in)
+#
+# Only built for --target runtime-full-distroless. Debian is just the package
+# source: the server binary, the OCR tools and every library they need are
+# collected into a staging root (deploy/docker/stage-natives.sh), except the
+# libraries the distroless base already ships.
+# ------------------------------------------------------------------------------
+FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS natives
+
+ARG WITH_OCR=true
+ARG WITH_VIPS=true
+
+# The same runtime packages as runtime-full, minus the shell tools.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    set -eu; \
+    rm -f /etc/apt/apt.conf.d/docker-clean; \
+    pkgs="libstdc++6"; \
+    if [ "$WITH_OCR" = true ]; then pkgs="$pkgs tesseract-ocr tesseract-ocr-eng libtesseract5 liblept5 poppler-utils"; fi; \
+    if [ "$WITH_VIPS" = true ]; then pkgs="$pkgs libvips"; fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends $pkgs; \
+    rm -rf /var/lib/apt/lists/*
+
+COPY --from=go-builder /build/fluxbase-server /work/fluxbase-server
+# The distroless base's own libraries: they are never staged over.
+COPY --from=runtime-lite /usr/lib /base/usr/lib
+COPY deploy/docker/stage-natives.sh /stage-natives.sh
+
+# Roots beyond what ldd finds in the server binary: programs the server
+# executes, data directories, and libraries that are only dlopen'ed.
+RUN set -eu; \
+    roots="$(ldd /work/fluxbase-server | awk '{ if ($2 == "=>") print $3; else if ($1 ~ /^\//) print $1 }' | grep -E '^/' | tr '\n' ' ')"; \
+    if [ "$WITH_OCR" = true ]; then roots="$roots /usr/bin/tesseract /usr/bin/pdftoppm $(echo /usr/share/tesseract-ocr/*/tessdata)"; fi; \
+    if [ "$WITH_VIPS" = true ]; then roots="$roots $(echo /usr/lib/*-linux-gnu/vips-modules-*)"; fi; \
+    # shellcheck disable=SC2086
+    sh /stage-natives.sh /opt/natives /base $roots
+
+
+# ------------------------------------------------------------------------------
+# Stage 3e (opt-in): Full Production Runtime Image on distroless
+#
+#   docker build --target runtime-full-distroless -t fluxbase:distroless .
+#
+# Same binaries and capabilities as runtime-full (OCR, image transforms, Deno,
+# pgschema), about 85 MB smaller on disk, and no shell or package manager. It
+# is not published by the release workflow. In exchange, `docker exec <ctr> sh`
+# and `curl` inside the container are not available, so health checks must use
+# the built-in `fluxbase-server healthcheck` (as the image's HEALTHCHECK does).
+# It runs as uid 1000 like runtime-full, so bind-mounted storage keeps working.
+# ------------------------------------------------------------------------------
+FROM gcr.io/distroless/base-debian12:nonroot@sha256:7f0c72cd138b442ae0deeb69c08b1acf5525439ba251a49ad93c320a061567e5 AS runtime-full-distroless
+
+ARG VERSION=dev
+ARG COMMIT=unknown
+ARG BUILD_DATE=unknown
+
+LABEL maintainer="Fluxbase Team" \
+      description="Fluxbase - Production-Ready Backend-as-a-Service (distroless, no shell)" \
+      version="${VERSION}" \
+      commit="${COMMIT}" \
+      build-date="${BUILD_DATE}" \
+      org.opencontainers.image.variant="distroless"
+
+WORKDIR /app
+
+COPY --from=go-builder /build/fluxbase-server /usr/local/bin/fluxbase-server
+COPY --from=deno-bin /deno /usr/local/bin/deno
+COPY --from=pgschema-fetcher /usr/local/bin/pgschema /usr/local/bin/pgschema
+COPY --from=natives /opt/natives/ /
+
+# Seed writable runtime directories owned by uid/gid 1000 (see lite-dirs).
+COPY --from=lite-dirs --chown=1000:1000 /appdir/storage /app/storage
+COPY --from=lite-dirs --chown=1000:1000 /appdir/config  /app/config
+COPY --from=lite-dirs --chown=1000:1000 /appdir/data    /app/data
+COPY --from=lite-dirs --chown=1000:1000 /appdir/logs    /app/logs
+
+# Same uid/gid as runtime-full, so bind-mounted storage keeps working.
+USER 1000:1000
+
+# deno needs libgcc_s.so.1, which the distroless base does not ship (see the
+# lite stage), and the build must fail if the function runtime cannot start.
+COPY --from=go-builder /usr/lib/*-linux-gnu/libgcc_s.so.1 /lib/
+RUN ["/usr/local/bin/deno", "--version"]
+
+ENV HOME=/tmp \
+    TMPDIR=/tmp \
+    FLUXBASE_SERVER_ADDRESS=:8080 \
+    FLUXBASE_DEBUG=false \
+    FLUXBASE_LOGGING_CONSOLE_LEVEL=info \
+    FLUXBASE_DATABASE_MAX_CONNECTIONS=25 \
+    FLUXBASE_DATABASE_MIN_CONNECTIONS=5
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["fluxbase-server", "healthcheck"]
 
 VOLUME ["/app/storage", "/app/config", "/app/logs"]
 

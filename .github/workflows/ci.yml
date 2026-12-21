@@ -1658,9 +1658,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Verify both image flavors compile end-to-end. full is the default
-        # (CGO + ocr/vips tags); lite is the distroless static build.
-        flavor: [full, lite]
+        # Verify every image flavor compiles end-to-end. full is the default
+        # (CGO + ocr/vips tags, Debian); lite is the distroless build without
+        # media libraries; distroless is the opt-in full-capability image
+        # without a shell (its stage starts Deno at build time, so a runtime
+        # that cannot load fails here instead of shipping).
+        include:
+          - flavor: full
+            target: runtime-full
+          - flavor: lite
+            target: runtime-lite
+          - flavor: distroless
+            target: runtime-full-distroless
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -1673,9 +1682,9 @@ jobs:
           context: .
           platforms: linux/amd64
           push: false
-          target: ${{ matrix.flavor == 'lite' && 'runtime-lite' || 'runtime-full' }}
+          target: ${{ matrix.target }}
           build-args: |
-            FLAVOR=${{ matrix.flavor }}
+            FLAVOR=${{ matrix.flavor == 'distroless' && 'full' || matrix.flavor }}
           cache-from: type=gha,scope=${{ matrix.flavor }}
           cache-to: type=gha,mode=max,scope=${{ matrix.flavor }}
           tags: ghcr.io/${{ github.repository }}:test-${{ matrix.flavor }}

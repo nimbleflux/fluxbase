@@ -698,10 +698,14 @@ docker-build-docs: ## Build documentation Docker image
 #                          transforms. Produces the default (unsuffixed) image.
 #   FLAVOR=lite:           distroless runtime without a shell. No OCR, no image
 #                          transforms. Produces a -lite tag.
+#   FLAVOR=distroless:     the full capabilities (OCR, image transforms) on
+#                          distroless: no shell and no curl inside the
+#                          container. Not published by the release workflow.
 # FLAVOR selects the go-builder config (CGO + build tags); the matching runtime
 # stage is selected via --target, so both must agree (enforced below).
 #
-# Optional capability switches for FLAVOR=full (ignored for lite):
+# Optional capability switches for FLAVOR=full and FLAVOR=distroless (ignored
+# for lite):
 #   WITH_OCR=false    omit Tesseract OCR (scanned-document ingestion)
 #   WITH_VIPS=false   omit libvips storage image transformations
 # The build tags follow these switches, so the binary matches the image.
@@ -716,14 +720,20 @@ ifeq ($(FLAVOR),full)
 else ifeq ($(FLAVOR),lite)
 	FLAVOR_SUFFIX := -lite
 	FLAVOR_TARGET := runtime-lite
+else ifeq ($(FLAVOR),distroless)
+	FLAVOR_SUFFIX := -distroless
+	FLAVOR_TARGET := runtime-full-distroless
 else
-$(error Unsupported FLAVOR "$(FLAVOR)" — expected "full" or "lite")
+$(error Unsupported FLAVOR "$(FLAVOR)" — expected "full", "lite" or "distroless")
 endif
+
+# The distroless flavor is built from the same builder configuration as full.
+FLAVOR_BUILD := $(if $(filter distroless,$(FLAVOR)),full,$(FLAVOR))
 
 docker-build: ## Build Docker image (FLAVOR=full|lite, default full)
 	@echo "${YELLOW}Building Docker image $(DOCKER_IMAGE):$(VERSION)$(FLAVOR_SUFFIX) [flavor=$(FLAVOR), ocr=$(WITH_OCR), vips=$(WITH_VIPS)]...${NC}"
 	@docker build \
-		--build-arg FLAVOR=$(FLAVOR) \
+		--build-arg FLAVOR=$(FLAVOR_BUILD) \
 		--build-arg WITH_OCR=$(WITH_OCR) \
 		--build-arg WITH_VIPS=$(WITH_VIPS) \
 		--build-arg VERSION=$(VERSION) \
@@ -738,7 +748,7 @@ docker-build: ## Build Docker image (FLAVOR=full|lite, default full)
 docker-build-production: ## Build production Docker image with admin UI (FLAVOR=full|lite)
 	@echo "${YELLOW}Building production Docker image with admin UI [flavor=$(FLAVOR), ocr=$(WITH_OCR), vips=$(WITH_VIPS)]...${NC}"
 	@docker build \
-		--build-arg FLAVOR=$(FLAVOR) \
+		--build-arg FLAVOR=$(FLAVOR_BUILD) \
 		--build-arg WITH_OCR=$(WITH_OCR) \
 		--build-arg WITH_VIPS=$(WITH_VIPS) \
 		--build-arg VERSION=$(VERSION) \
@@ -755,6 +765,9 @@ docker-build-full: ## Build the full Docker image (OCR + libvips)
 
 docker-build-lite: ## Build the lite Docker image (distroless, no media deps)
 	@$(MAKE) docker-build-production FLAVOR=lite
+
+docker-build-distroless: ## Build the distroless full Docker image (no shell; not published)
+	@$(MAKE) docker-build-production FLAVOR=distroless
 
 docker-push: docker-build-production ## Push Docker image to registry (FLAVOR=full|lite)
 	@echo "${YELLOW}Pushing Docker images [flavor=$(FLAVOR)]...${NC}"
