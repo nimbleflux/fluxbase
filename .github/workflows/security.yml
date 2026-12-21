@@ -112,19 +112,25 @@ jobs:
           sarif_file: govulncheck-results.sarif
 
       - name: Run govulncheck (text format, gates the job)
-        # No continue-on-error: vulnerabilities reachable from this code
-        # (govulncheck exits 3) fail the job, matching the Trivy
-        # exit-code policy above. IDs in .govulncheck-waivers are accepted
-        # risks (upstream fix unavailable) and do not gate — re-review them
-        # periodically.
+        # No continue-on-error: vulnerabilities reachable from this code fail the
+        # job, matching the Trivy exit-code policy above. Only findings whose
+        # EXACT ID is listed in .govulncheck-waivers are accepted risks (upstream
+        # fix unavailable) and do not gate — re-review them periodically.
+        #
+        # The tool's own exit status is honored: 0 = clean, 3 = findings (judged by
+        # the gate below), anything else means the scanner did not complete and
+        # must not pass silently.
         run: |
-          govulncheck ./... > govulncheck.out 2>&1 || true
-          if grep "Vulnerability #" govulncheck.out | grep -vFf .govulncheck-waivers >/dev/null; then
-            cat govulncheck.out
-            echo "::error::Reachable vulnerabilities without a waiver were found"
-            exit 1
-          fi
+          set +e
+          govulncheck ./... > govulncheck.out 2>&1
+          rc=$?
+          set -e
           cat govulncheck.out
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then
+            echo "::error::govulncheck did not complete (exit $rc)"
+            exit "$rc"
+          fi
+          ./scripts/govulncheck-gate.sh govulncheck.out .govulncheck-waivers
 
   codeql:
     name: CodeQL Analysis (Go)
