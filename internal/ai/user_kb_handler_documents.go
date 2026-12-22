@@ -40,7 +40,7 @@ func (h *UserKnowledgeBaseHandler) ListMyDocuments(c fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{
-		"documents": documents,
+		"documents": orEmpty(documents),
 		"count":     len(documents),
 	})
 }

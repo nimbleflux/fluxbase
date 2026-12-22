@@ -104,7 +104,7 @@ func (h *UserKnowledgeBaseHandler) ListMyKnowledgeBases(c fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{
-		"knowledge_bases": kbs,
+		"knowledge_bases": orEmpty(kbs),
 		"count":           len(kbs),
 	})
 }

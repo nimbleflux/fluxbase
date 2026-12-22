@@ -55,7 +55,7 @@ func (h *UserKnowledgeBaseHandler) ListMyEntities(c fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{
-		"entities": entities,
+		"entities": orEmpty(entities),
 		"count":    len(entities),
 	})
 }
@@ -121,7 +121,7 @@ func (h *UserKnowledgeBaseHandler) SearchMyEntities(c fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{
-		"entities": entities,
+		"entities": orEmpty(entities),
 		"query":    query,
 		"count":    len(entities),
 	})
@@ -228,7 +228,7 @@ func (h *UserKnowledgeBaseHandler) GetMyKnowledgeGraph(c fiber.Ctx) error {
 
 	return c.JSON(fiber.Map{
 		"knowledge_base_id":  kbID,
-		"entities":           entities,
+		"entities":           orEmpty(entities),
 		"relationships":      relationships,
 		"entity_count":       len(entities),
 		"relationship_count": len(relationships),
@@ -264,7 +264,7 @@ func (h *UserKnowledgeBaseHandler) ListMyLinkedChatbots(c fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{
-		"chatbots": links,
+		"chatbots": orEmpty(links),
 		"count":    len(links),
 	})
 }
