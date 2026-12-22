@@ -18,7 +18,11 @@ const responseCacheChunkSize = 80
 // @fluxbase:response-cache annotation, the cache store and embedding service
 // are wired, and the conversation has no prior turns (multi-turn answers
 // depend on history that the cache key doesn't capture).
-func (h *ChatHandler) responseCacheEligible(chatbot *Chatbot, state *ConversationState) bool {
+//
+// isFirstTurn is passed in rather than read off the conversation because the
+// turn stores its user message before it ends. Reading "no messages" off
+// the state at store time always said no, and nothing was ever cached.
+func (h *ChatHandler) responseCacheEligible(chatbot *Chatbot, isFirstTurn bool) bool {
 	if h.responseCache == nil || h.embeddingService == nil || chatbot == nil {
 		return false
 	}
@@ -28,7 +32,7 @@ func (h *ChatHandler) responseCacheEligible(chatbot *Chatbot, state *Conversatio
 	if h.config != nil && h.config.ResponseCacheTTL <= 0 {
 		return false // globally disabled via ttl = 0
 	}
-	return len(state.Messages) == 0
+	return isFirstTurn
 }
 
 // responseCacheModelKey is the model half of the cache key: the chatbot's
@@ -66,7 +70,7 @@ func chunkResponse(text string, size int) []string {
 // tryServeCachedResponse looks up the cache for a single-turn question and,
 // on a hit, replays the answer as pseudo-streamed content events followed by
 // the done event. Returns true when the turn was served from the cache.
-func (h *ChatHandler) tryServeCachedResponse(ctx context.Context, chatCtx *ChatContext, chatbot *Chatbot, msg *ClientMessage) bool {
+func (h *ChatHandler) tryServeCachedResponse(ctx context.Context, chatCtx *ChatContext, chatbot *Chatbot, provider Provider, msg *ClientMessage) bool {
 	questionHash := HashQuestion(msg.Content)
 
 	embedding, err := h.embeddingService.EmbedSingle(ctx, msg.Content, "")
@@ -75,13 +79,17 @@ func (h *ChatHandler) tryServeCachedResponse(ctx context.Context, chatCtx *ChatC
 		return false
 	}
 
-	// Exact hash first, then semantic fallback.
-	entry, err := h.responseCache.LookupExact(ctx, chatbot.ID, chatbot.Model, questionHash)
+	// Exact hash first, then semantic fallback. Both under the key the
+	// answer was stored under: they looked up chatbot.Model alone, which is
+	// empty for a chatbot that leaves the model to its provider, so those
+	// never hit.
+	modelKey := responseCacheModelKey(chatbot, provider)
+	entry, err := h.responseCache.LookupExact(ctx, chatbot.ID, modelKey, questionHash)
 	if err != nil {
 		log.Warn().Err(err).Msg("Response cache: exact lookup failed")
 	}
 	if entry == nil {
-		entry, err = h.responseCache.LookupSemantic(ctx, chatbot.ID, chatbot.Model, embedding)
+		entry, err = h.responseCache.LookupSemantic(ctx, chatbot.ID, modelKey, embedding)
 		if err != nil {
 			log.Warn().Err(err).Msg("Response cache: semantic lookup failed")
 		}

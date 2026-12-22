@@ -84,11 +84,21 @@ func (h *ChatHandler) handleMessage(ctx context.Context, chatCtx *ChatContext, m
 		return
 	}
 
+	// Whether this is the conversation's first turn, read before the turn
+	// stores its own user message. The response cache only holds answers
+	// that do not depend on earlier turns.
+	isFirstTurn := len(state.Messages) == 0
+
 	// Semantic response cache: single-turn questions on opted-in chatbots
 	// are served directly on an exact or near-duplicate match, skipping the
 	// prompt build, RAG retrieval, and the provider call entirely.
-	if h.responseCacheEligible(chatbot, state) {
-		if h.tryServeCachedResponse(ctx, chatCtx, chatbot, msg) {
+	if h.responseCacheEligible(chatbot, isFirstTurn) {
+		// The key names the model that answered, and a chatbot that leaves
+		// the model to its provider is keyed by the provider (see
+		// responseCacheModelKey). It is resolved here, from the cache; one
+		// that cannot be resolved is reported below, as before.
+		provider, _ := h.getProvider(ctx, chatbot)
+		if h.tryServeCachedResponse(ctx, chatCtx, chatbot, provider, msg) {
 			return
 		}
 	}
@@ -202,7 +212,7 @@ func (h *ChatHandler) handleMessage(ctx context.Context, chatCtx *ChatContext, m
 	// we fall back to the legacy ReAct loop below so a supervisor bug never
 	// breaks the chatbot entirely.
 	if chatbot.ReasoningMode == "supervisor" && h.canRunSupervisor(chatbot) {
-		supervisorRan, supervisorErr := h.runSupervisorTurn(ctx, chatCtx, chatbot, msg, userID, provider, start)
+		supervisorRan, supervisorErr := h.runSupervisorTurn(ctx, chatCtx, chatbot, msg, userID, provider, start, isFirstTurn)
 		if supervisorRan && supervisorErr == nil {
 			return
 		}
@@ -582,7 +592,7 @@ func (h *ChatHandler) handleMessage(ctx context.Context, chatCtx *ChatContext, m
 
 	// Response cache store: plain-text single-turn answers on opted-in
 	// chatbots. Async and best-effort.
-	if !usedTools && finalAnswer != "" && h.responseCacheEligible(chatbot, state) {
+	if !usedTools && finalAnswer != "" && h.responseCacheEligible(chatbot, isFirstTurn) {
 		h.storeCachedResponse(ctx, chatbot, responseCacheModelKey(chatbot, provider), msg.Content, finalAnswer, totalUsage)
 	}
 

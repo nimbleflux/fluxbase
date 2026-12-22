@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 )
 
@@ -140,6 +141,30 @@ func (s *State) ToolResults() []QueryResult {
 	return cp
 }
 
+// AppendMatchedRules adds intent rules that fired during the turn. A rule
+// is recorded once however many checks it fires in. Safe for parallel
+// branches.
+func (s *State) AppendMatchedRules(rules ...MatchedIntentRule) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	existing, _ := s.m[stateKeyMatchedRules].([]MatchedIntentRule)
+	for _, r := range rules {
+		if slices.Contains(existing, r) {
+			continue
+		}
+		existing = append(existing, r)
+	}
+	s.m[stateKeyMatchedRules] = existing
+}
+
+// MatchedIntentRules returns a snapshot of the intent rules that fired.
+func (s *State) MatchedIntentRules() []MatchedIntentRule {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out, _ := s.m[stateKeyMatchedRules].([]MatchedIntentRule)
+	return append([]MatchedIntentRule(nil), out...)
+}
+
 // SetFinalResponse stores the response that will be sent to the client.
 // Typically written by the synthesizer (or by a single-agent path that
 // skips synthesis).
@@ -180,6 +205,7 @@ const (
 	stateKeyFinalResponse  = "final_response"
 	stateKeyUsage          = "usage"
 	stateKeySupervisorPlan = "supervisor_plan" // *SupervisorPlan
+	stateKeyMatchedRules   = "matched_rules"   // []MatchedIntentRule
 )
 
 // AgentOutput is one specialist agent's text contribution to the turn.

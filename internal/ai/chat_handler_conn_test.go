@@ -38,6 +38,12 @@ func newSeededChatHandler(t *testing.T, provider Provider) (*ChatHandler, *Chatb
 		conversations:     NewConversationManager(nil, time.Hour, 50),
 		schemaBuilder:     NewSchemaBuilder(nil),
 	}
+	// With the integration database, SQL can run and the schema can be read;
+	// without it a turn must not need either.
+	if !aiTestDBDown && aiTestDB != nil {
+		h.schemaBuilder = NewSchemaBuilder(aiTestDB)
+		h.executor = NewExecutor(aiTestDB, nil, 100, 5*time.Second)
+	}
 	state, err := h.conversations.CreateConversation(context.Background(), chatbot, nil, nil)
 	require.NoError(t, err)
 

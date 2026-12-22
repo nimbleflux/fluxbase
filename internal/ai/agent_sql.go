@@ -95,6 +95,14 @@ func (a *SQLAgent) Run(ctx context.Context, state *State) error {
 	}
 
 	maxTokens, temperature := resolveGenerationParams(chatbot, provider)
+	// Rules whose keywords match the message shaped this turn whatever the
+	// queries turn out to be; the ones that fire on a query are added in
+	// executeSQL.
+	if len(chatbot.IntentRules) > 0 {
+		validator := NewIntentValidator(chatbot.IntentRules, chatbot.RequiredColumns, chatbot.DefaultTable)
+		state.AppendMatchedRules(validator.GetMatchedRules(userMsg)...)
+	}
+
 	toolCallCount := 0
 	var finalContent string
 
@@ -167,7 +175,7 @@ func (a *SQLAgent) Run(ctx context.Context, state *State) error {
 					ToolArgs: json.RawMessage(tc.Function.Arguments),
 				})
 			}
-			resultStr, queryResult := a.executeSQL(ctx, tc, chatbot, allowedTables)
+			resultStr, queryResult := a.executeSQL(ctx, state, tc, chatbot, allowedTables)
 			toolCallCount++
 			if queryResult != nil {
 				state.AppendToolResult(*queryResult)
@@ -211,13 +219,31 @@ func (a *SQLAgent) buildSchemaDescription(ctx context.Context) (string, error) {
 
 // executeSQL runs one SQL query via the existing Executor and returns the
 // formatted result string (for the LLM) and the QueryResult (for state).
-func (a *SQLAgent) executeSQL(ctx context.Context, tc ToolCall, chatbot *Chatbot, allowedTables []string) (string, *QueryResult) {
+//
+// The chatbot's intent rules and required columns are checked before the
+// query runs, as they are on the legacy path. They were skipped here on the
+// assumption that the SQL agent's prompt was enough, which it is not: a
+// chatbot whose rules forbid querying my_trips for "What restaurant did I
+// visit?" had exactly that query executed in supervisor mode.
+func (a *SQLAgent) executeSQL(ctx context.Context, state *State, tc ToolCall, chatbot *Chatbot, allowedTables []string) (string, *QueryResult) {
 	var args struct {
 		SQL         string `json:"sql"`
 		Description string `json:"description"`
 	}
 	if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
 		return fmt.Sprintf("Error: failed to parse tool arguments: %v", err), nil
+	}
+
+	if refusal := a.validateIntent(state, chatbot, allowedTables, args.SQL); refusal != "" {
+		if a.deps.Sender != nil {
+			a.deps.Sender.SendAgentThought(ctx, a.deps.ConversationID, AgentThought{
+				Agent:    "sql",
+				Kind:     "tool_result",
+				ToolName: tc.Function.Name,
+				Delta:    refusal,
+			})
+		}
+		return refusal, nil
 	}
 
 	if a.deps.Sender != nil {
@@ -274,12 +300,40 @@ func (a *SQLAgent) executeSQL(ctx context.Context, tc ToolCall, chatbot *Chatbot
 		resultStr += fmt.Sprintf("Sample data (first %d rows): %s", maxRows, string(sampleData))
 	}
 
-	// ponytail: intentionally not running intent/required-columns validation
-	// here — the SQL agent's prompt already enforces good behavior, and the
-	// executor's SQLValidator runs the actual safety checks. Intent rules
-	// remain enforced on the legacy react path for backwards compat.
-
 	return resultStr, queryResult
+}
+
+// validateIntent checks a query against the chatbot's intent rules and
+// required columns. It returns the message for the model when the query is
+// refused, and "" when it may run.
+func (a *SQLAgent) validateIntent(state *State, chatbot *Chatbot, allowedTables []string, sql string) string {
+	if len(chatbot.IntentRules) == 0 && len(chatbot.RequiredColumns) == 0 {
+		return ""
+	}
+	validator := NewIntentValidator(chatbot.IntentRules, chatbot.RequiredColumns, chatbot.DefaultTable)
+	tables := NewSQLValidator(chatbot.AllowedSchemas, allowedTables, chatbot.AllowedOperations).Validate(sql).TablesAccessed
+
+	userMessage := state.UserMessage()
+	if result := validator.ValidateIntent(userMessage, sql, tables); !result.Valid {
+		state.AppendMatchedRules(result.MatchedRules...)
+		return refusalForLLM("Intent validation failed", result)
+	}
+	if result := validator.ValidateRequiredColumns(sql, tables); !result.Valid {
+		state.AppendMatchedRules(result.MatchedRules...)
+		return refusalForLLM("Required columns missing", result)
+	}
+	state.AppendMatchedRules(validator.GetMatchedRules(userMessage)...)
+	return ""
+}
+
+// refusalForLLM words a failed validation for the model, the same way the
+// legacy path does.
+func refusalForLLM(what string, result *IntentValidationResult) string {
+	msg := fmt.Sprintf("%s: %s", what, strings.Join(result.Errors, "; "))
+	if len(result.Suggestions) > 0 {
+		msg += fmt.Sprintf(" Suggestions: %s", strings.Join(result.Suggestions, "; "))
+	}
+	return msg
 }
 
 // tailMessages returns the last n messages from a conversation history.

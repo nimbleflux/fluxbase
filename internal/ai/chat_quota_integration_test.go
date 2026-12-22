@@ -21,6 +21,21 @@ import (
 func openAIStub(t *testing.T) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/embeddings") {
+			// A constant vector of the schema's fixed dimension: enough for
+			// the cache to store and look up by, not for real similarity.
+			vec := make([]float32, 1536)
+			for i := range vec {
+				vec[i] = 0.01
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model": "text-embedding-test",
+				"data":  []any{map[string]any{"index": 0, "embedding": vec}},
+				"usage": map[string]int{"prompt_tokens": 3, "total_tokens": 3},
+			})
+			return
+		}
 		var req struct {
 			Stream   bool      `json:"stream"`
 			Messages []Message `json:"messages"`
@@ -42,14 +57,18 @@ func openAIStub(t *testing.T) *httptest.Server {
 			})
 			return
 		}
+		// SSE framing: the provider's parser only reads "data: " lines.
 		w.Header().Set("Content-Type", "text/event-stream")
-		_ = json.NewEncoder(w).Encode(map[string]any{ // first event carries the role
-			"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"role": "assistant"}, "finish_reason": nil}},
-		})
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": content}, "finish_reason": "stop"}},
-			"usage":   map[string]int{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
-		})
+		for _, chunk := range []map[string]any{
+			{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"role": "assistant"}}}},
+			{
+				"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": content}, "finish_reason": "stop"}},
+				"usage":   map[string]int{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+			},
+		} {
+			data, _ := json.Marshal(chunk)
+			_, _ = w.Write([]byte("data: " + string(data) + "\n\n"))
+		}
 		_, _ = w.Write([]byte("data: [DONE]\n\n"))
 	}))
 	t.Cleanup(srv.Close)

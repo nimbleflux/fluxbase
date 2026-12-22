@@ -33,7 +33,7 @@ func (h *ChatHandler) canRunSupervisor(chatbot *Chatbot) bool {
 //     and falls back to the legacy ReAct loop for safety.
 //   - ran=false: supervisor couldn't start (e.g., no provider). Caller
 //     falls through to the legacy path silently.
-func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContext, chatbot *Chatbot, msg *ClientMessage, userID string, provider Provider, start time.Time) (bool, error) {
+func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContext, chatbot *Chatbot, msg *ClientMessage, userID string, provider Provider, start time.Time, isFirstTurn bool) (bool, error) {
 	if provider == nil {
 		return false, nil
 	}
@@ -118,6 +118,14 @@ func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContex
 	totalUsage := state.Usage()
 	_ = h.conversations.AddMessage(ctx, msg.ConversationID, assistantMsg, totalUsage.PromptTokens, totalUsage.CompletionTokens)
 
+	// Response cache store: a first-turn answer that no tool grounded, as on
+	// the legacy loop. A turn that ran SQL, an action or a web search
+	// depends on data fetched at answer time, which the cache key does not
+	// capture.
+	if h.responseCacheEligible(chatbot, isFirstTurn) && supervisorTurnToolFree(state) {
+		h.storeCachedResponse(ctx, chatbot, responseCacheModelKey(chatbot, provider), msg.Content, finalResponse, totalUsage)
+	}
+
 	// Track token usage for daily budget enforcement
 	if chatbot.DailyTokenBudget > 0 {
 		userIdentifier := rateLimitIdentifier(chatCtx)
@@ -141,11 +149,12 @@ func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContex
 	}
 
 	h.sendDone(chatCtx, ServerMessage{
-		Type:           "done",
-		ConversationID: msg.ConversationID,
-		Usage:          &totalUsage,
-		DailyQuota:     dailyQuota,
-		PageContext:    msg.PageContext,
+		Type:               "done",
+		ConversationID:     msg.ConversationID,
+		Usage:              &totalUsage,
+		DailyQuota:         dailyQuota,
+		PageContext:        msg.PageContext,
+		MatchedIntentRules: state.MatchedIntentRules(),
 	})
 
 	// Record metrics
@@ -161,6 +170,26 @@ func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContex
 		Msg("Supervisor turn processed")
 
 	return true, nil
+}
+
+// supervisorTurnToolFree reports whether a turn ran no tool at all: the
+// specialists on its route were the conversation and knowledge-base agents,
+// which answer from the prompt and retrieved documents.
+func supervisorTurnToolFree(state *State) bool {
+	plan, _ := state.Get(SupervisorPlanKey)
+	supervisorPlan, _ := plan.(*SupervisorPlan)
+	if supervisorPlan == nil {
+		return false
+	}
+	if len(state.ToolResults()) > 0 {
+		return false
+	}
+	for _, agent := range supervisorPlan.Route {
+		if agent != "chat" && agent != "kb" {
+			return false
+		}
+	}
+	return true
 }
 
 // buildSupervisorTurnMetadata captures the supervisor's routing decision
