@@ -1152,7 +1152,7 @@ jobs:
           FLUXBASE_ENCRYPTION_KEY: "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"
           FLUXBASE_SECURITY_SETUP_TOKEN: contract-drift-ci-setup-token-32-chars
         run: |
-          go build -o /tmp/fluxbase-contract-drift cmd/fluxbase/main.go
+          go build -o /tmp/fluxbase-contract-drift ./cmd/fluxbase
 
           GOGC=50 /tmp/fluxbase-contract-drift >> /tmp/fluxbase-contract-drift.log 2>&1 &
 
@@ -1500,7 +1500,7 @@ jobs:
           FLUXBASE_STORAGE_ENABLED: "true"
         run: |
           # Build the binary with embedded admin UI
-          go build -o /tmp/fluxbase-e2e-ui cmd/fluxbase/main.go
+          go build -o /tmp/fluxbase-e2e-ui ./cmd/fluxbase
 
           # Start in background
           GOGC=50 /tmp/fluxbase-e2e-ui >> /tmp/fluxbase-e2e-ui.log 2>&1 &
