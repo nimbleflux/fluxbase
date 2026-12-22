@@ -38,7 +38,9 @@ Supported dialects:
   typescript  Supabase-shaped Database interface (Tables with
               Row/Insert/Update/Relationships, Views, Enums)
 
-Requires a running Fluxbase server with admin (service-key) access.`,
+Requires a running Fluxbase server and a dashboard login with instance-admin
+access (fluxbase auth login). The schema export route takes a dashboard
+token; a service key is not accepted there.`,
 }
 
 var genTypesTypeScriptCmd = &cobra.Command{
@@ -49,8 +51,12 @@ var genTypesTypeScriptCmd = &cobra.Command{
 	Long: `Generate the Supabase-shaped Database interface from the live schema.
 
 Output mirrors the supabase gen types typescript contract: per-table
-Row/Insert/Update/Relationships, Views (Row), Enums, and a Json type alias.
-Write it next to your code and commit it:
+Row/Insert/Update/Relationships, Views (Row), Enums, and a Json type alias,
+shaped to pass createClient<Database>() from @supabase/supabase-js.
+
+Not generated yet: Functions (RPC) and CompositeTypes. Both are emitted
+empty, which is what supabase-js requires of a Database either way.
+Write the file next to your code and commit it:
 
   fluxbase gen types typescript --output lib/database.types.ts`,
 	Example: `  # Types for the public schema, to stdout

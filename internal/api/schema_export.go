@@ -397,6 +397,14 @@ func (h *SchemaExportHandler) generateDatabaseNamespace(tablesBySchema map[strin
 func pgTypeToTS(pgType string) string {
 	// Normalize the type name (lowercase, strip array suffix temporarily)
 	normalizedType := strings.ToLower(strings.TrimSpace(pgType))
+
+	// information_schema names an array type after its element with a leading
+	// underscore (udt_name: _text, _int4). The inspector reports that name for
+	// ARRAY columns; without this they mapped to the bare element type.
+	if element, isArray := strings.CutPrefix(normalizedType, "_"); isArray {
+		return pgTypeToTS(element) + "[]"
+	}
+
 	isArray := strings.HasSuffix(normalizedType, "[]") || strings.HasPrefix(normalizedType, "array")
 
 	// Handle ARRAY type syntax: ARRAY[type] or type[]

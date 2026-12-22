@@ -347,6 +347,12 @@ func TestPgTypeToTS_EdgeCases(t *testing.T) {
 		{"very long type", "verylongtypename", "unknown"},
 		{"type with brackets", "numeric(10,2)", "number"},
 		{"nested array", "text[][]", "string[]"},
+		// information_schema's udt_name for an array: the element type with a
+		// leading underscore per array dimension. This is what the schema
+		// inspector reports for ARRAY columns.
+		{"array by information_schema name", "_text", "string[]"},
+		{"int array by information_schema name", "_int4", "number[]"},
+		{"array of arrays by information_schema name", "__text", "string[][]"},
 	}
 
 	for _, tt := range tests {

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -17,9 +18,15 @@ func (h *SchemaExportHandler) generateSupabaseTypes(ctx context.Context, req Typ
 	if err != nil {
 		return "", fmt.Errorf("failed to get tables: %w", err)
 	}
-	views, err := h.schemaCache.GetAllViews(ctx)
-	if err != nil {
-		return "", fmt.Errorf("failed to get views: %w", err)
+	// Views are opt-out (--views=false on the CLI); the Views member is
+	// emitted either way, because supabase-js requires it.
+	viewsBySchema := map[string][]database.TableInfo{}
+	if req.IncludeViews {
+		views, err := h.schemaCache.GetAllViews(ctx)
+		if err != nil {
+			return "", fmt.Errorf("failed to get views: %w", err)
+		}
+		viewsBySchema = groupBySchema(filterBySchema(views, req.Schemas))
 	}
 
 	enumsBySchema := make(map[string]map[string][]string)
@@ -33,7 +40,7 @@ func (h *SchemaExportHandler) generateSupabaseTypes(ctx context.Context, req Typ
 
 	return renderSupabaseDatabase(req.Schemas,
 		groupBySchema(filterBySchema(tables, req.Schemas)),
-		groupBySchema(filterBySchema(views, req.Schemas)),
+		viewsBySchema,
 		enumsBySchema), nil
 }
 
@@ -65,7 +72,7 @@ func supabaseColumnType(column database.ColumnInfo, enums map[string][]string) s
 		"bytea", "money", "int8", "bigint", "numeric", "decimal",
 		"int4range", "int8range", "numrange", "tsrange", "tstzrange", "daterange":
 		return "string"
-	case "int2", "smallint", "int4", "integer", "float4", "real", "float8", "double precision":
+	case "int2", "smallint", "int4", "integer", "float4", "real", "float8":
 		return "number"
 	case "bool", "boolean":
 		return "boolean"
@@ -76,16 +83,25 @@ func supabaseColumnType(column database.ColumnInfo, enums map[string][]string) s
 	}
 
 	if labels, ok := enums[normalized]; ok {
-		quoted := make([]string, 0, len(labels))
-		for _, label := range labels {
-			quoted = append(quoted, fmt.Sprintf("%q", label))
-		}
-		return strings.Join(quoted, " | ")
+		return supabaseEnumUnion(labels)
 	}
 
 	return "unknown"
 }
 
+func supabaseEnumUnion(labels []string) string {
+	quoted := make([]string, 0, len(labels))
+	for _, label := range labels {
+		quoted = append(quoted, fmt.Sprintf("%q", label))
+	}
+	return strings.Join(quoted, " | ")
+}
+
+// renderSupabaseDatabase renders the whole file. Every member supabase-js
+// requires of a Database is always present: Functions on a schema,
+// Relationships on a table or a view. Leaving one out does not stop
+// createClient<Database>() from compiling; it stops the client from checking
+// anything, which is worse because nothing reports it.
 func renderSupabaseDatabase(
 	schemas []string,
 	tablesBySchema map[string][]database.TableInfo,
@@ -100,46 +116,28 @@ func renderSupabaseDatabase(
 	sorted := append([]string(nil), schemas...)
 	sort.Strings(sorted)
 	for _, schema := range sorted {
-		ident := sanitizeIdentifier(schema)
-		fmt.Fprintf(&sb, "  %s: {\n", ident)
+		fmt.Fprintf(&sb, "  %s: {\n", sanitizeIdentifier(schema))
+		columnEnums := withCrossSchemaEnums(enumsBySchema)[schema]
 
-		tables := tablesBySchema[schema]
 		sb.WriteString("    Tables: {\n")
-		for _, table := range tables {
-			supabaseRenderTableLike(&sb, table, enumsBySchema[schema], true)
+		for _, table := range tablesBySchema[schema] {
+			supabaseRenderTableLike(&sb, table, columnEnums)
 		}
 		sb.WriteString("    }\n")
 
-		views := viewsBySchema[schema]
 		sb.WriteString("    Views: {\n")
-		for _, view := range views {
-			fmt.Fprintf(&sb, "      %s: {\n", sanitizeIdentifier(view.Name))
-			sb.WriteString("        Row: {\n")
-			for _, col := range view.Columns {
-				nullable := ""
-				if col.IsNullable {
-					nullable = " | null"
-				}
-				fmt.Fprintf(&sb, "          %s: %s%s\n", sanitizeIdentifier(col.Name), supabaseColumnType(col, enumsBySchema[schema]), nullable)
-			}
-			sb.WriteString("        }\n")
-			sb.WriteString("      }\n")
+		for _, view := range viewsBySchema[schema] {
+			supabaseRenderView(&sb, view, columnEnums)
 		}
 		sb.WriteString("    }\n")
 
-		enums := enumsBySchema[schema]
+		// RPC functions are not generated yet; the member is still required.
+		sb.WriteString("    Functions: {\n    }\n")
+
 		sb.WriteString("    Enums: {\n")
-		enumNames := make([]string, 0, len(enums))
-		for name := range enums {
-			enumNames = append(enumNames, name)
-		}
-		sort.Strings(enumNames)
-		for _, name := range enumNames {
-			quoted := make([]string, 0, len(enums[name]))
-			for _, label := range enums[name] {
-				quoted = append(quoted, fmt.Sprintf("%q", label))
-			}
-			fmt.Fprintf(&sb, "      %s: %s\n", sanitizeIdentifier(name), strings.Join(quoted, " | "))
+		enums := enumsBySchema[schema]
+		for _, name := range sortedKeys(enums) {
+			fmt.Fprintf(&sb, "      %s: %s\n", sanitizeIdentifier(name), supabaseEnumUnion(enums[name]))
 		}
 		sb.WriteString("    }\n")
 
@@ -151,85 +149,116 @@ func renderSupabaseDatabase(
 	return sb.String()
 }
 
+// withCrossSchemaEnums gives every schema a column-type lookup that also
+// covers the enums of the other requested schemas. information_schema names a
+// user-defined type by its bare name (udt_name), so a column of analytics.mood
+// and one of public.mood read the same; without the fallback the one that is
+// not in its own schema's Enums block renders as unknown. A schema's own enum
+// wins a name clash.
+func withCrossSchemaEnums(enumsBySchema map[string]map[string][]string) map[string]map[string][]string {
+	others := make(map[string][]string)
+	for _, schema := range sortedKeys(enumsBySchema) {
+		for _, name := range sortedKeys(enumsBySchema[schema]) {
+			if _, taken := others[name]; !taken {
+				others[name] = enumsBySchema[schema][name]
+			}
+		}
+	}
+
+	lookups := make(map[string]map[string][]string, len(enumsBySchema))
+	for schema, own := range enumsBySchema {
+		lookup := make(map[string][]string, len(others)+len(own))
+		for name, labels := range others {
+			lookup[name] = labels
+		}
+		for name, labels := range own {
+			lookup[name] = labels
+		}
+		lookups[schema] = lookup
+	}
+	return lookups
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 // supabaseRenderTableLike renders one table's Row/Insert/Update/Relationships
-// block. Insert follows Supabase's gen-types rules: NOT NULL columns without a
-// default are required, primary keys count as defaulted (serial/auto), nullable
-// columns accept null. Relationship entries group multi-column foreign keys by
-// constraint name; isOneToOne is true when the FK column is unique.
-func supabaseRenderTableLike(sb *strings.Builder, table database.TableInfo, enums map[string][]string, withRelationships bool) {
+// block.
+//
+// Insert follows Supabase's gen-types rules. A column is optional there when
+// the database supplies a value for it: it is nullable, has a default, is an
+// identity column, or is generated. A primary key is nothing special: without
+// a default it is required, like any other NOT NULL column.
+//
+// Relationship entries group multi-column foreign keys by constraint name;
+// isOneToOne is true when a unique index covers exactly the foreign key's
+// columns.
+func supabaseRenderTableLike(sb *strings.Builder, table database.TableInfo, enums map[string][]string) {
 	fmt.Fprintf(sb, "      %s: {\n", sanitizeIdentifier(table.Name))
 
 	sb.WriteString("        Row: {\n")
 	for _, col := range table.Columns {
-		nullable := ""
-		if col.IsNullable {
-			nullable = " | null"
-		}
-		fmt.Fprintf(sb, "          %s: %s%s\n", sanitizeIdentifier(col.Name), supabaseColumnType(col, enums), nullable)
+		fmt.Fprintf(sb, "          %s: %s%s\n", sanitizeIdentifier(col.Name), supabaseColumnType(col, enums), supabaseNullable(col))
 	}
 	sb.WriteString("        }\n")
 
 	sb.WriteString("        Insert: {\n")
 	for _, col := range table.Columns {
-		hasDefault := col.DefaultValue != nil && *col.DefaultValue != ""
 		optional := ""
-		if hasDefault || col.IsNullable || col.IsPrimaryKey {
+		if col.IsNullable || col.IsIdentity || col.IsGenerated || (col.DefaultValue != nil && *col.DefaultValue != "") {
 			optional = "?"
 		}
-		nullable := ""
-		if col.IsNullable {
-			nullable = " | null"
-		}
-		fmt.Fprintf(sb, "          %s%s: %s%s\n", sanitizeIdentifier(col.Name), optional, supabaseColumnType(col, enums), nullable)
+		fmt.Fprintf(sb, "          %s%s: %s%s\n", sanitizeIdentifier(col.Name), optional, supabaseColumnType(col, enums), supabaseNullable(col))
 	}
 	sb.WriteString("        }\n")
 
 	sb.WriteString("        Update: {\n")
 	for _, col := range table.Columns {
-		nullable := ""
-		if col.IsNullable {
-			nullable = " | null"
-		}
-		fmt.Fprintf(sb, "          %s?: %s%s\n", sanitizeIdentifier(col.Name), supabaseColumnType(col, enums), nullable)
+		fmt.Fprintf(sb, "          %s?: %s%s\n", sanitizeIdentifier(col.Name), supabaseColumnType(col, enums), supabaseNullable(col))
 	}
 	sb.WriteString("        }\n")
 
-	if withRelationships && len(table.ForeignKeys) > 0 {
-		byName := make(map[string]*[]database.ForeignKey)
-		order := make([]string, 0)
-		for _, fk := range table.ForeignKeys {
-			group, ok := byName[fk.Name]
-			if !ok {
-				cols := make([]database.ForeignKey, 0, 2)
-				group = &cols
-				byName[fk.Name] = group
-				order = append(order, fk.Name)
-			}
-			*group = append(*group, fk)
+	byName := make(map[string]*[]database.ForeignKey)
+	var order []string
+	for _, fk := range table.ForeignKeys {
+		group, ok := byName[fk.Name]
+		if !ok {
+			cols := make([]database.ForeignKey, 0, 2)
+			group = &cols
+			byName[fk.Name] = group
+			order = append(order, fk.Name)
 		}
+		*group = append(*group, fk)
+	}
+
+	if len(order) == 0 {
+		sb.WriteString("        Relationships: []\n")
+	} else {
 		sb.WriteString("        Relationships: [\n")
 		for _, name := range order {
 			fks := *byName[name]
 			columns := make([]string, 0, len(fks))
 			refCols := make([]string, 0, len(fks))
-			oneToOne := false
 			for _, fk := range fks {
 				columns = append(columns, fmt.Sprintf("%q", fk.ColumnName))
 				refCols = append(refCols, fmt.Sprintf("%q", fk.ReferencedColumn))
-				if col := table.GetColumn(fk.ColumnName); col != nil && col.IsUnique {
-					oneToOne = true
-				}
 			}
-			fmt.Fprintf(sb, "          {\n")
-			fmt.Fprintf(sb, "            foreignKeyName: %q\n", name)
-			fmt.Fprintf(sb, "            columns: [%s]\n", strings.Join(columns, ", "))
-			fmt.Fprintf(sb, "            isOneToOne: %t\n", oneToOne)
 			// ReferencedTable carries the schema prefix ("public.profiles");
 			// referencedRelation names the relation as it appears in Tables.
 			referencedRelation := fks[0].ReferencedTable
 			if lastDot := strings.LastIndex(referencedRelation, "."); lastDot >= 0 {
 				referencedRelation = referencedRelation[lastDot+1:]
 			}
+			sb.WriteString("          {\n")
+			fmt.Fprintf(sb, "            foreignKeyName: %q\n", name)
+			fmt.Fprintf(sb, "            columns: [%s]\n", strings.Join(columns, ", "))
+			fmt.Fprintf(sb, "            isOneToOne: %t\n", fkIsOneToOne(table, fks))
 			fmt.Fprintf(sb, "            referencedRelation: %q\n", referencedRelation)
 			fmt.Fprintf(sb, "            referencedColumns: [%s]\n", strings.Join(refCols, ", "))
 			sb.WriteString("          },\n")
@@ -238,4 +267,59 @@ func supabaseRenderTableLike(sb *strings.Builder, table database.TableInfo, enum
 	}
 
 	sb.WriteString("      }\n")
+}
+
+// supabaseRenderView renders a view's Row (views have no Insert/Update).
+func supabaseRenderView(sb *strings.Builder, view database.TableInfo, enums map[string][]string) {
+	fmt.Fprintf(sb, "      %s: {\n", sanitizeIdentifier(view.Name))
+	sb.WriteString("        Row: {\n")
+	for _, col := range view.Columns {
+		fmt.Fprintf(sb, "          %s: %s%s\n", sanitizeIdentifier(col.Name), supabaseColumnType(col, enums), supabaseNullable(col))
+	}
+	sb.WriteString("        }\n")
+	sb.WriteString("        Relationships: []\n")
+	sb.WriteString("      }\n")
+}
+
+func supabaseNullable(col database.ColumnInfo) string {
+	if col.IsNullable {
+		return " | null"
+	}
+	return ""
+}
+
+// fkIsOneToOne reports whether a unique index covers exactly the foreign
+// key's columns, which makes the relationship one-to-one.
+func fkIsOneToOne(table database.TableInfo, fks []database.ForeignKey) bool {
+	columns := make([]string, 0, len(fks))
+	for _, fk := range fks {
+		columns = append(columns, fk.ColumnName)
+	}
+
+	if len(columns) == 1 {
+		for _, col := range table.Columns {
+			if col.Name == columns[0] && col.IsUnique {
+				return true
+			}
+		}
+	}
+
+	for _, index := range table.Indexes {
+		if index.IsUnique && sameColumnSet(index.Columns, columns) {
+			return true
+		}
+	}
+	return false
+}
+
+func sameColumnSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for _, col := range b {
+		if !slices.Contains(a, col) {
+			return false
+		}
+	}
+	return true
 }
