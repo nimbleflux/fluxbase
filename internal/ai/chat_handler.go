@@ -493,14 +493,16 @@ func (h *ChatHandler) handleStartChat(ctx context.Context, chatCtx *ChatContext,
 	// Determine user identifier for rate limiting
 	userIdentifier := rateLimitIdentifier(chatCtx)
 
-	// Check per-minute rate limit
-	if !h.limiter.CheckRateLimit(chatbot.ID, userIdentifier, chatbot.RateLimitPerMinute) {
+	// A chatbot's limits count requests, and a request is a user message.
+	// Starting a chat only checks that a message would still be allowed, so
+	// the user learns early that they are out of quota; the message that
+	// follows is the one that is counted (see handleMessage). Counting here
+	// as well charged two requests per question.
+	if !h.limiter.WithinRateLimit(chatbot.ID, userIdentifier, chatbot.RateLimitPerMinute) {
 		h.sendError(chatCtx, "", "RATE_LIMITED", "Rate limit exceeded. Please try again later.")
 		return
 	}
-
-	// Check daily request limit
-	if !h.limiter.CheckDailyRequestLimit(chatbot.ID, userIdentifier, chatbot.DailyRequestLimit) {
+	if !h.limiter.WithinDailyRequestLimit(chatbot.ID, userIdentifier, chatbot.DailyRequestLimit) {
 		h.sendError(chatCtx, "", "DAILY_LIMIT", "Daily request limit exceeded.")
 		return
 	}
