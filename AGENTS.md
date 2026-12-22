@@ -547,6 +547,7 @@ Git pre-commit hooks automatically run:
 - **Invitation tokens** are stored as SHA-256 hashes (`platform.invitation_tokens.token_hash`). Dual-read with lazy migration supports existing plaintext tokens during upgrade
 - **Edge function env vars**: `internal/runtime/env.go` blocks sensitive vars (`FLUXBASE_DATABASE_URL`, `FLUXBASE_AUTH_JWT_SECRET`, email API keys, etc.) from being passed to Deno functions
 - **Function update columns**: `internal/functions/storage.go` uses a whitelist (`allowedFunctionColumns`) to prevent overwriting protected columns (`id`, `tenant_id`, `created_at`, `updated_at`)
+- **SECURITY DEFINER functions**: EXECUTE defaults to PUBLIC, and definer rights bypass RLS. Functions that read tenant-scoped rows by id and have no policy or server caller are revoked from PUBLIC in the schema files (`ai.sql`: `can_access_document`/`search_chatbot_knowledge`/`search_chunks`; `platform.sql`: `get_setting`/`get_all_settings`) and granted to `service_role, tenant_service`. A new definer function needs the same treatment, or any authenticated user's SQL (chat `execute_sql`, RPC) can read across tenants by uuid. Regression test: `test/e2e/definer_privileges_test.go` (a role with only `authenticated` must be refused — the shared RLS test user inherits every service role and cannot emulate a plain user).
 
 ### Database Connection Safety
 
