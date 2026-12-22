@@ -55,7 +55,7 @@ func (s *KnowledgeBaseStorage) GetDocument(ctx context.Context, id string) (*Doc
 	err := s.WithTenant(ctx, func(tx pgx.Tx) error {
 		query := `
 			SELECT id, knowledge_base_id, title, source_url, source_type,
-				mime_type, content, content_hash, status, error_message,
+				mime_type, content, content_hash, status, COALESCE(error_message, '') AS error_message,
 				chunks_count, metadata, tags, created_by, created_at, updated_at, indexed_at
 			FROM ai.documents
 			WHERE id = $1
@@ -82,7 +82,7 @@ func (s *KnowledgeBaseStorage) ListDocuments(ctx context.Context, knowledgeBaseI
 	err := s.WithTenant(ctx, func(tx pgx.Tx) error {
 		query := `
 			SELECT id, knowledge_base_id, title, source_url, source_type,
-				mime_type, content, content_hash, status, error_message,
+				mime_type, content, content_hash, status, COALESCE(error_message, '') AS error_message,
 				chunks_count, metadata, tags, created_by, created_at, updated_at, indexed_at
 			FROM ai.documents
 			WHERE knowledge_base_id = $1
@@ -277,7 +277,7 @@ func (s *KnowledgeBaseStorage) UpdateDocumentMetadata(ctx context.Context, id st
 				updated_at = NOW()
 			WHERE id = $1
 			RETURNING id, knowledge_base_id, title, source_url, source_type,
-				mime_type, content, content_hash, status, error_message,
+				mime_type, content, content_hash, status, COALESCE(error_message, '') AS error_message,
 				chunks_count, metadata, tags, created_by, created_at, updated_at, indexed_at
 		`
 
@@ -357,7 +357,7 @@ func (s *KnowledgeBaseStorage) FindDocumentByMetadata(ctx context.Context, knowl
 	err := s.WithTenant(ctx, func(tx pgx.Tx) error {
 		query := fmt.Sprintf(`
 			SELECT id, knowledge_base_id, title, source_url, source_type,
-				mime_type, content, content_hash, status, error_message,
+				mime_type, content, content_hash, status, COALESCE(error_message, '') AS error_message,
 				chunks_count, metadata, tags, created_by, created_at, updated_at, indexed_at
 			FROM ai.documents
 			WHERE %s
@@ -520,7 +520,7 @@ func (s *KnowledgeBaseStorage) GetPendingDocuments(ctx context.Context, limit in
 	err := s.WithTenant(ctx, func(tx pgx.Tx) error {
 		query := `
 			SELECT id, knowledge_base_id, title, source_url, source_type,
-				mime_type, content, content_hash, status, error_message,
+				mime_type, content, content_hash, status, COALESCE(error_message, '') AS error_message,
 				chunks_count, metadata, tags, created_by, created_at, updated_at, indexed_at
 			FROM ai.documents
 			WHERE status = 'pending'
