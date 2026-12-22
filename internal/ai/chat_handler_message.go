@@ -96,17 +96,9 @@ func (h *ChatHandler) handleMessage(ctx context.Context, chatCtx *ChatContext, m
 	// Send thinking progress
 	h.sendProgress(chatCtx, msg.ConversationID, "thinking", "Thinking...")
 
-	// Build system prompt with schema
 	userID := ""
 	if chatCtx.UserID != nil {
 		userID = *chatCtx.UserID
-	}
-
-	systemPrompt, err := h.schemaBuilder.BuildSystemPrompt(ctx, chatbot, userID)
-	if err != nil {
-		log.Error().Err(err).Msg("Failed to build system prompt")
-		h.sendError(chatCtx, msg.ConversationID, "PROMPT_ERROR", "Failed to build prompt")
-		return
 	}
 
 	// Build the dynamic per-turn context (user ID, current time, RAG) as a
@@ -154,11 +146,12 @@ func (h *ChatHandler) handleMessage(ctx context.Context, chatCtx *ChatContext, m
 		}
 	}
 
-	// Build messages for LLM. The static system prompt is message[0]; the
-	// dynamic context (user ID, time, RAG) is message[1] as a second system
-	// message so providers can cache message[0] but not message[1].
+	// Build messages for LLM. The static system prompt (filled in below,
+	// for the legacy loop only) is message[0]; the dynamic context (user
+	// ID, time, RAG) is message[1] as a second system message so providers
+	// can cache message[0] but not message[1].
 	messages := []Message{
-		{Role: RoleSystem, Content: systemPrompt},
+		{Role: RoleSystem},
 		{Role: RoleSystem, Content: dynamicContext.String()},
 	}
 
@@ -173,7 +166,9 @@ func (h *ChatHandler) handleMessage(ctx context.Context, chatCtx *ChatContext, m
 	// Real usage is reconciled after the request via AddTokenUsage; this guard
 	// only stops obviously-over-budget requests from starting.
 	if chatbot.DailyTokenBudget > 0 {
-		estimatedInputChars := len(systemPrompt) + dynamicContext.Len() + len(msg.Content)
+		// The legacy loop's system prompt is not built yet; a supervisor
+		// turn never reads it, so it is left out of the estimate either way.
+		estimatedInputChars := dynamicContext.Len() + len(msg.Content)
 		for _, m := range state.Messages {
 			estimatedInputChars += len(m.Content)
 		}
@@ -211,6 +206,12 @@ func (h *ChatHandler) handleMessage(ctx context.Context, chatCtx *ChatContext, m
 		if supervisorRan && supervisorErr == nil {
 			return
 		}
+		if ctx.Err() != nil {
+			// The turn was cancelled, or the client left. Running the
+			// fallback loop on a cancelled context would only fail the same
+			// way; runTurn closes the turn.
+			return
+		}
 		if supervisorRan {
 			// Supervisor completed but reported an error (e.g., a node
 			// failed mid-graph). Surface as a soft warning and continue
@@ -231,6 +232,18 @@ func (h *ChatHandler) handleMessage(ctx context.Context, chatCtx *ChatContext, m
 		// dedicated step marker so clients can render it.
 		h.sendProgress(chatCtx, msg.ConversationID, "fallback", "Switching to fallback reasoning mode")
 	}
+
+	// The legacy loop's system prompt (schema, chatbot rules) is built here
+	// and not before the supervisor branch: the supervisor's specialists
+	// build their own context, so a supervisor turn does not pay for a
+	// schema description it never reads.
+	systemPrompt, err := h.schemaBuilder.BuildSystemPrompt(ctx, chatbot, userID)
+	if err != nil {
+		log.Error().Err(err).Msg("Failed to build system prompt")
+		h.sendError(chatCtx, msg.ConversationID, "PROMPT_ERROR", "Failed to build prompt")
+		return
+	}
+	messages[0] = Message{Role: RoleSystem, Content: systemPrompt}
 
 	// Tool calling loop - continue until AI generates content without tool calls
 	var totalUsage UsageStats
@@ -262,6 +275,10 @@ func (h *ChatHandler) handleMessage(ctx context.Context, chatCtx *ChatContext, m
 	thinkRequired := chatbot.ReasoningMode == "react" || chatbot.ReasoningMode == "strict"
 
 	for iteration := 0; iteration < maxIterations; iteration++ {
+		if ctx.Err() != nil {
+			return // cancelled while a tool ran; runTurn closes the turn
+		}
+
 		// Determine forbidden tools based on user message and intent rules
 		var forbiddenTools []string
 		if len(chatbot.IntentRules) > 0 {
@@ -407,6 +424,9 @@ func (h *ChatHandler) handleMessage(ctx context.Context, chatCtx *ChatContext, m
 		providerStart := time.Now()
 		providerName := provider.Name()
 		if err := provider.ChatStream(ctx, chatReq, callback); err != nil {
+			if ctx.Err() != nil {
+				return // the call was cut short by cancel, not by the provider
+			}
 			log.Error().Err(err).Msg("Chat stream error")
 			if h.metrics != nil {
 				h.metrics.RecordAIProviderRequest(providerName, "error", time.Since(providerStart))
@@ -580,7 +600,7 @@ func (h *ChatHandler) handleMessage(ctx context.Context, chatCtx *ChatContext, m
 	}
 
 	// Send completion
-	h.send(chatCtx, ServerMessage{
+	h.sendDone(chatCtx, ServerMessage{
 		Type:               "done",
 		ConversationID:     msg.ConversationID,
 		Usage:              &totalUsage,

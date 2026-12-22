@@ -140,7 +140,7 @@ func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContex
 		}
 	}
 
-	h.send(chatCtx, ServerMessage{
+	h.sendDone(chatCtx, ServerMessage{
 		Type:           "done",
 		ConversationID: msg.ConversationID,
 		Usage:          &totalUsage,

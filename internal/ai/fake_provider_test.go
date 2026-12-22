@@ -17,6 +17,13 @@ type fakeProvider struct {
 	calls     int
 	streamFn  func(callback StreamCallback) error
 	chatFn    func(req *ChatRequest) (*ChatResponse, error)
+	// chatWithContext replaces Chat entirely and sees the turn's context,
+	// so a test can block a call until the turn is cancelled.
+	chatWithContext func(ctx context.Context, req *ChatRequest) (*ChatResponse, error)
+	// streamWithContext replaces ChatStream entirely, with the context.
+	streamWithContext func(ctx context.Context, req *ChatRequest, callback StreamCallback) error
+	// requests holds every request in call order, whichever method served it.
+	requests []*ChatRequest
 }
 
 func newFakeProvider(name string) *fakeProvider {
@@ -61,7 +68,8 @@ func (p *fakeProvider) Calls() int {
 func (p *fakeProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatResponse, error) {
 	p.mu.Lock()
 	p.calls++
-	chatFn := p.chatFn
+	p.requests = append(p.requests, req)
+	withContext, chatFn := p.chatWithContext, p.chatFn
 	var nextResp *ChatResponse
 	var nextErr error
 	if len(p.responses) > 0 {
@@ -74,6 +82,9 @@ func (p *fakeProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatRespons
 	}
 	p.mu.Unlock()
 
+	if withContext != nil {
+		return withContext(ctx, req)
+	}
 	if chatFn != nil {
 		return chatFn(req)
 	}
@@ -86,10 +97,26 @@ func (p *fakeProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatRespons
 	return nil, fmt.Errorf("fakeProvider: no queued response")
 }
 
-// ChatStream is unused in supervisor tests — falls back to error.
+// Requests returns every request the provider received, in call order.
+func (p *fakeProvider) Requests() []*ChatRequest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]*ChatRequest(nil), p.requests...)
+}
+
+// ChatStream serves the scripted stream, or reports that none was set.
 func (p *fakeProvider) ChatStream(ctx context.Context, req *ChatRequest, callback StreamCallback) error {
-	if p.streamFn != nil {
-		return p.streamFn(callback)
+	p.mu.Lock()
+	p.calls++
+	p.requests = append(p.requests, req)
+	withContext, streamFn := p.streamWithContext, p.streamFn
+	p.mu.Unlock()
+
+	if withContext != nil {
+		return withContext(ctx, req, callback)
+	}
+	if streamFn != nil {
+		return streamFn(callback)
 	}
 	return fmt.Errorf("fakeProvider: ChatStream not configured")
 }
