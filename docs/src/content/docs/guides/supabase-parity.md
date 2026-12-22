@@ -35,7 +35,7 @@ surface (docs link where one exists).
 | Anonymous conversion | `updateUser({ email, password })` upgrades an anon identity | The anon user row can be updated by admins (or your backend with a service key) today; a self-service credential-update endpoint is on the roadmap | Data created under the anon identity carries over automatically — it is the same user row |
 | Auth emails | Dashboard-editable email templates | [Email settings](/guides/email-services/) via settings | Template variable names differ |
 | Database branching | `supabase branch` (hosted) | [Branching](/guides/branching/) with per-tenant clone sources | CLI-managed, ephemeral branches |
-| Function log streaming | Real-time function logs in Studio | Execution records + logs per invocation, log streaming via the logging backends | No live tail in the dashboard yet |
+| Function log streaming | Real-time function logs in Studio | Live: the execution dialog subscribes over WebSocket (`subscribe_logs`/`execution_log`), and the admin logs page streams every category (`subscribe_all_logs`/`log_entry`) | Different message shapes, same capability |
 | Multi-tenancy | Not a Supabase concept | [Tenants](/guides/multi-tenancy/), per-tenant databases/keys/admins | Fluxbase is ahead here — no Supabase equivalent |
 
 ## Not yet (roadmap)
@@ -45,8 +45,9 @@ surface (docs link where one exists).
 | Generated TypeScript types (`supabase gen types`) | [CLI: `fluxbase gen types typescript`](/cli/) | Supabase-shaped `Database` interface: per-table Row/Insert/Update/Relationships, Views, Enums, Json alias; same type quirks (bigint/numeric as string) |
 | Phone/SMS auth | Roadmap | OTP infrastructure exists (email OTP); needs SMS providers (Twilio/Vonage) and a phone column on identities |
 | Self-service credential update (`updateUser`) | Roadmap | The missing piece for anonymous→permanent conversion from the client |
-| Resumable uploads (tus) | Roadmap | Multipart uploads cover chunked upload; true resume-after-interrupt is not implemented |
+| tus wire protocol | Roadmap — evaluate | Resumable chunked uploads already exist (see Partial); only the tus wire format itself is absent |
 | Storage CDN / caching layer | Roadmap | Serve transforms through a CDN in front; no built-in edge cache |
+| Resumable uploads | Chunked upload API: init → per-chunk PUT → complete, with status and abort; sessions persist in the database and survive restarts | Not tus wire-compatible — the storage-js resumable client expects tus; SDK/HTTP clients use the chunked endpoints |
 | Flutter/Swift/Python SDKs | Roadmap | TypeScript-family SDKs (ts/react/vue/svelte/next) and Kotlin exist today |
 | Realtime WAL-based changes | Evaluating | LISTEN/NOTIFY covers change events; WAL replication would add resume-from-offset durability |
 | Edge function live tail in dashboard | Roadmap | Requires the function log stream (above) |
