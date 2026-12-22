@@ -48,12 +48,29 @@ Sends one user turn. Server streams back events until `done`.
 
 ### `cancel`
 
-Cancels an in-progress message generation.
+Cancels the in-progress turn. The connection stays open: the turn answers
+with its own `cancelled` event (instead of `done`) once it notices, and
+anything queued behind it is dropped. Sending `cancel` with no turn running
+is answered with `cancelled` straight away.
 
 ```typescript
 {
   type: "cancel",
   conversation_id: "conv_abc123",
+}
+```
+
+### `confirm`
+
+Answers a `confirmation_required` event. Chatbots with
+`@fluxbase:confirm-actions` send one before a write runs; the turn proceeds
+(or refuses the tool) once the answer arrives.
+
+```typescript
+{
+  type: "confirm",
+  confirmation_id: "req_abc123", // from the confirmation_required event
+  approve: true,
 }
 ```
 
@@ -161,6 +178,40 @@ Typical sequence on an investigative turn:
 5. `content` (final response)
 6. `done`
 
+### `content_reset`
+
+The answer the client has so far is withdrawn and a new generation follows.
+Sent when a turn that was streaming its answer failed halfway; without it, a
+fallback answer would mix with the partial one. Clients should clear the
+accumulated text on this event (the SDK's `onContentReset` does).
+
+```typescript
+{
+  type: "content_reset",
+  conversation_id: "conv_abc123",
+}
+```
+
+### `confirmation_required`
+
+The action agent wants to run a tool that changes something and waits for
+the user's answer. Sent only for chatbots that opted in with
+`@fluxbase:confirm-actions`. Answer with a `confirm` message.
+
+```typescript
+{
+  type: "confirmation_required",
+  conversation_id: "conv_abc123",
+  confirmation: {
+    confirmation_id: "req_abc123",
+    agent: "action",
+    tool_name: "invoke_rpc",
+    tool_args: { "procedure": "add_visit", "params": { "city": "Berlin" } },
+    reason: "Adding a visit in Berlin as requested.",
+  },
+}
+```
+
 ### `done`
 
 Turn complete. Always emitted (except on `error` or `cancelled`).
@@ -186,6 +237,13 @@ Turn complete. Always emitted (except on `error` or `cancelled`).
     tokens:   { used: 4521, limit: 100000 },
     resets_at: "2026-07-19T00:00:00Z",
   },
+  truncated: false,                // true when the answer hit the model's token limit
+  verify: {                        // only on investigative turns
+    language_ok: true,
+    grounding_ok: false,
+    issues: ["999 is not in the tool results"],
+    repaired: true,                // a failed verdict led to a streamed correction
+  },
   page_context: "dashboard",       // echo of client's page_context
 }
 ```
@@ -205,7 +263,9 @@ Recoverable or unrecoverable error.
 
 ### `cancelled`
 
-Confirms cancellation of an in-progress turn.
+Confirms cancellation of a turn — sent by the turn itself when it stops, or
+straight away when `cancel` named no running turn. The connection stays
+open; the next `message` starts a fresh turn.
 
 ```typescript
 {

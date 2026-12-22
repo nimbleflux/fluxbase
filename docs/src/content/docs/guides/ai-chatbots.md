@@ -318,6 +318,8 @@ Available metadata annotations:
 | `@fluxbase:supervisor-domain-prompt` | Deliver the chatbot's own prompt to the specialist agents in supervisor mode (see [Multi-Agent Supervisor](/guides/ai-agents/#the-chatbots-own-prompt))  | `true`                    |
 | `@fluxbase:intent-rules`             | JSON array of keyword → required/forbidden table/tool rules                                                                                              | `[]`                      |
 | `@fluxbase:response-cache`           | Serve single-turn questions from the semantic response cache                                                                                             | `false`                   |
+| `@fluxbase:stream`                   | Stream the answer as it is generated. Investigative turns always wait for verification, whatever this says                                                | `true`                    |
+| `@fluxbase:confirm-actions`          | Ask the user (a `confirmation_required` event) before the action agent executes a write; the client answers with a `confirm` message                      | `false`                   |
 
 ### Reasoning Mode
 
@@ -329,6 +331,39 @@ The `@fluxbase:reasoning-mode` annotation controls how the chatbot uses tools:
 - **`none`** — no `think` step; tools may be called directly. Faster but less reliable for multi-step questions.
 
 Combine with `@fluxbase:max-iterations` (tool-call rounds, default `5`) and `@fluxbase:show-reasoning true` to surface the planning steps in the streamed response.
+
+### Streaming, verification and repair
+
+By default the final answer streams to the client as it is generated — a
+chitchat reply arrives while the model is still writing. Three things shape
+that:
+
+- `@fluxbase:stream false` turns streaming off for the chatbot; answers
+  arrive as one block, as they always did.
+- **Investigative turns never stream.** Their answer is checked before the
+  client sees any of it: a verifier checks the language and, when the turn
+  ran tools, whether the answer is grounded in what the tools returned. A
+  failed check gets one repair pass whose correction streams in place of
+  the withheld answer. The verdict travels on the `done` event's `verify`
+  object, and an answer cut off at the model's token limit is marked
+  `truncated`.
+- **Multi-agent routes answer through the synthesizer**, which streams the
+  merged answer; the specialists behind it run concurrently.
+
+Long conversations are summarized for the agents: everything older than the
+last few messages is folded into one paragraph (one small LLM call per
+change in conversation size), so turn 30 still knows what was said at turn
+2. Recent messages stay verbatim.
+
+### Asking before writes
+
+Without any configuration the action agent executes the tools the model
+calls. With `@fluxbase:confirm-actions true`, every execution-category tool
+call first sends a `confirmation_required` event and waits for the client's
+`confirm` message: approved, it runs; declined or timed out, the model is
+told the action was not performed and must not retry it. See
+[ai-events](/guides/ai-events/) for the event shapes, and the admin test
+dialog, which renders the pending call with Approve/Decline buttons.
 
 ### Response Cache
 
