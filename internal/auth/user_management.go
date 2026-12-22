@@ -220,7 +220,21 @@ func (s *UserManagementService) ListEnrichedUsers(ctx context.Context, userType 
 
 // GetEnrichedUserByID returns a single user with enriched metadata
 // userType can be "app" for auth.users or "platform" for platform.users
+// The lookup runs with the service role and is not scoped to a tenant; for a
+// caller that is, use GetEnrichedUserByIDForTenant.
 func (s *UserManagementService) GetEnrichedUserByID(ctx context.Context, userID string, userType string) (*EnrichedUser, error) {
+	return s.getEnrichedUserByID(ctx, userID, userType, "")
+}
+
+// GetEnrichedUserByIDForTenant is GetEnrichedUserByID for a caller scoped to a
+// tenant: it only finds an app user who is a member of that tenant or a
+// platform user assigned to it. tenantID has to come from the request's tenant
+// context, never from the client.
+func (s *UserManagementService) GetEnrichedUserByIDForTenant(ctx context.Context, userID string, userType string, tenantID string) (*EnrichedUser, error) {
+	return s.getEnrichedUserByID(ctx, userID, userType, tenantID)
+}
+
+func (s *UserManagementService) getEnrichedUserByID(ctx context.Context, userID string, userType string, tenantID string) (*EnrichedUser, error) {
 	// Default to app users if not specified
 	if userType == "" {
 		userType = "app"
@@ -229,9 +243,18 @@ func (s *UserManagementService) GetEnrichedUserByID(ctx context.Context, userID 
 	// Determine which table to query
 	usersTable := "auth.users"
 	sessionsTable := "auth.sessions"
+	membershipsTable := "platform.tenant_memberships"
 	if userType == "platform" {
 		usersTable = "platform.users"
 		sessionsTable = "platform.sessions"
+		membershipsTable = "platform.tenant_admin_assignments"
+	}
+
+	where := "WHERE u.id = $1"
+	args := []any{userID}
+	if tenantID != "" {
+		where += fmt.Sprintf(" AND u.id IN (SELECT user_id FROM %s WHERE tenant_id = $2)", membershipsTable)
+		args = append(args, tenantID)
 	}
 
 	query := fmt.Sprintf(`
@@ -254,13 +277,13 @@ func (s *UserManagementService) GetEnrichedUserByID(ctx context.Context, userID 
 			COALESCE(u.is_locked, false) as is_locked
 		FROM %s u
 		LEFT JOIN %s s ON u.id = s.user_id
-		WHERE u.id = $1
+		%s
 		GROUP BY u.id, u.email, u.email_verified, u.role, u.user_metadata, u.app_metadata, u.created_at, u.updated_at, u.password_hash, u.is_locked
-	`, usersTable, sessionsTable)
+	`, usersTable, sessionsTable, where)
 
 	user := &EnrichedUser{}
 	err := database.WrapWithServiceRole(ctx, s.userRepo.db, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, query, userID).Scan(
+		return tx.QueryRow(ctx, query, args...).Scan(
 			&user.ID,
 			&user.Email,
 			&user.EmailVerified,

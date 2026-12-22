@@ -83,6 +83,7 @@ func (s *Server) buildAdminRouteDeps() *routes.AdminDeps {
 		},
 		Users: &routes.UsersAdminDeps{
 			ListUsers:           s.Auth.UserManagement.ListUsers,
+			GetUserByID:         s.Auth.UserManagement.GetUserByID,
 			InviteUser:          s.Auth.UserManagement.InviteUser,
 			DeleteUser:          s.Auth.UserManagement.DeleteUser,
 			UpdateUser:          s.Auth.UserManagement.UpdateUser,

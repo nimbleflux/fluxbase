@@ -157,6 +157,78 @@ func TestGetUserByID_ParameterParsing(t *testing.T) {
 	})
 }
 
+// A get-by-id request with a malformed id is refused before it reaches the
+// database, where it would be compared against a uuid column.
+func TestGetUserByID_RejectsNonUUIDID(t *testing.T) {
+	app := newTestApp(t)
+	handler := NewUserManagementHandler(nil, nil)
+	app.Get("/users/:id", handler.GetUserByID)
+
+	for _, id := range []string{"123", "not-a-uuid", "550e8400-e29b-41d4-a716-446655440000'"} {
+		req := httptest.NewRequest(http.MethodGet, "/users/"+id, nil)
+		resp, err := app.Test(req)
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		assert.Equal(t, fiber.StatusBadRequest, resp.StatusCode, "id=%q", id)
+	}
+}
+
+// User lookups run with the service role, so the scope derived from the
+// request is what keeps a tenant admin to their own tenant's users.
+func TestUserTenantScope(t *testing.T) {
+	testCases := []struct {
+		name   string
+		locals map[string]any
+		want   string
+	}{
+		{
+			name:   "a tenant admin is scoped to their tenant",
+			locals: map[string]any{"tenant_id": "tenant-a", "tenant_source": "header"},
+			want:   "tenant-a",
+		},
+		{
+			name:   "a tenant admin of the default tenant stays scoped to it",
+			locals: map[string]any{"tenant_id": "default-tenant", "tenant_source": "default", "is_default_tenant": true},
+			want:   "default-tenant",
+		},
+		{
+			name:   "an instance admin working in a named tenant is scoped to it",
+			locals: map[string]any{"tenant_id": "tenant-b", "tenant_source": "header", "is_instance_admin": true},
+			want:   "tenant-b",
+		},
+		{
+			name:   "an instance admin working in the default tenant sees every user",
+			locals: map[string]any{"tenant_id": "default-tenant", "tenant_source": "default", "is_instance_admin": true, "is_default_tenant": true},
+			want:   "",
+		},
+		{
+			name:   "an instance admin the tenant middleware placed in the default tenant sees every user",
+			locals: map[string]any{"tenant_id": "default-tenant", "tenant_source": "default", "is_instance_admin": true},
+			want:   "",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newTestApp(t)
+			app.Use(func(c fiber.Ctx) error {
+				for key, value := range tc.locals {
+					c.Locals(key, value)
+				}
+				return c.SendString(userTenantScope(c))
+			})
+
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			resp, err := app.Test(req)
+			require.NoError(t, err)
+			defer func() { _ = resp.Body.Close() }()
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(body))
+		})
+	}
+}
+
 // =============================================================================
 // InviteUser Handler Tests
 // =============================================================================

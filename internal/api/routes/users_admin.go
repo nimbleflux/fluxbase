@@ -10,11 +10,12 @@ import (
 // Role Access:
 //   - instance_admin / admin: Full access to all users, can delete users
 //   - tenant_admin: Read-only access to users within their tenant (the list
-//     endpoint is tenant-filtered). Mutations run with elevated database
-//     privileges and no tenant predicate, so they are restricted to
-//     instance-level administrators.
+//     and get-by-id endpoints are tenant-filtered). Mutations run with
+//     elevated database privileges and no tenant predicate, so they are
+//     restricted to instance-level administrators.
 type UsersAdminDeps struct {
 	ListUsers           fiber.Handler
+	GetUserByID         fiber.Handler
 	InviteUser          fiber.Handler
 	DeleteUser          fiber.Handler
 	UpdateUser          fiber.Handler
@@ -42,7 +43,7 @@ func BuildUsersAdminRoutes(deps *UsersAdminDeps) *RouteGroup {
 			// Users (uses default roles)
 			{Method: "GET", Path: "/users", Handler: deps.ListUsers, Summary: "List users"},
 			{Method: "POST", Path: "/users/invite", Handler: deps.InviteUser, Summary: "Invite user"},
-			{Method: "GET", Path: "/users/:id", Handler: deps.ListUsers, Summary: "Get user by ID"},
+			{Method: "GET", Path: "/users/:id", Handler: deps.GetUserByID, Summary: "Get user by ID"},
 			// Updates run with elevated privileges and no tenant predicate, so
 			// they are instance-level only (a tenant admin must not be able to
 			// modify accounts — or roles — outside their tenant, #401).
