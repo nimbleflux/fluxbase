@@ -666,8 +666,10 @@ sudo netstat -tlnp | grep 8080
 # Test database connectivity
 docker exec -it fluxbase-postgres psql -U postgres -d fluxbase
 
-# Check connection from Fluxbase container
-docker exec -it fluxbase curl postgres:5432
+# The Fluxbase image is distroless (no shell, no curl). Database
+# connectivity from the app is what GET /health reports: status "ok" means
+# the server's database ping succeeded, "degraded" (HTTP 503) means it failed.
+curl -s http://localhost:8080/health
 
 # Verify network
 docker network inspect fluxbase-network
