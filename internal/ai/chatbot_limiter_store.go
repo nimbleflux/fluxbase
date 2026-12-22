@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"math"
 	"time"
 
 	"github.com/nimbleflux/fluxbase/internal/ratelimit"
@@ -119,10 +120,23 @@ func (l *storeChatbotLimiter) AddTokenUsage(chatbotID, userID string, tokens int
 func (l *storeChatbotLimiter) GetDailyUsage(chatbotID, userID string, requestsLimit, tokensLimit int) DailyUsage {
 	reset := time.Date(time.Now().Year(), time.Now().Month(), time.Now().Day(), 0, 0, 0, 0, time.Now().Location()).Add(24 * time.Hour)
 	return DailyUsage{
-		RequestsUsed:  int(l.count(l.dailyKey(chatbotID, userID, "req"))),
-		TokensUsed:    int(l.count(l.dailyKey(chatbotID, userID, "tok"))),
+		RequestsUsed:  counterToInt(l.count(l.dailyKey(chatbotID, userID, "req"))),
+		TokensUsed:    counterToInt(l.count(l.dailyKey(chatbotID, userID, "tok"))),
 		RequestsLimit: requestsLimit,
 		TokensLimit:   tokensLimit,
 		ResetsAt:      reset,
 	}
+}
+
+// counterToInt narrows a backend counter to int for the wire. A counter is
+// non-negative by construction, and the cap only matters on platforms where
+// int is 32-bit: a report would saturate there, not wrap negative.
+func counterToInt(v int64) int {
+	if v > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	if v < 0 {
+		return 0
+	}
+	return int(v)
 }
