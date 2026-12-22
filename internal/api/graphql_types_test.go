@@ -840,6 +840,18 @@ func TestPostgresTypeToGraphQL_ArrayTypes(t *testing.T) {
 		result := PostgresTypeToGraphQL("text[]", true)
 		assert.Equal(t, JSONScalar, result)
 	})
+
+	// This is how the schema inspector reports an ARRAY column: the element
+	// type with a leading underscore (information_schema's udt_name). An int
+	// array must not be mistaken for an int, a text array not for a string.
+	for _, pgType := range []string{"_text", "_int4", "_int8", "_uuid", "_jsonb", "__text"} {
+		t.Run(pgType, func(t *testing.T) {
+			assert.Equal(t, JSONScalar, PostgresTypeToGraphQL(pgType, true))
+
+			_, isNonNull := PostgresTypeToGraphQL(pgType, false).(*graphql.NonNull)
+			assert.True(t, isNonNull, "a NOT NULL array column is non-null")
+		})
+	}
 }
 
 func TestPostgresTypeToGraphQL_BinaryTypes(t *testing.T) {

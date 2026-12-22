@@ -389,6 +389,16 @@ func TestOpenAPIHandler_columnToSchema(t *testing.T) {
 		assert.Equal(t, "integer", schema["type"])
 	})
 
+	// The schema inspector reports an ARRAY column by its element type with a
+	// leading underscore (information_schema's udt_name). These are arrays,
+	// not integers or strings.
+	t.Run("maps array columns reported by element type", func(t *testing.T) {
+		for _, dataType := range []string{"_text", "_int4", "_int8", "_numeric"} {
+			schema := handler.columnToSchema(database.ColumnInfo{Name: "col", DataType: dataType})
+			assert.Equal(t, "array", schema["type"], dataType)
+		}
+	})
+
 	t.Run("maps bigint type", func(t *testing.T) {
 		col := database.ColumnInfo{
 			Name:     "big_id",
