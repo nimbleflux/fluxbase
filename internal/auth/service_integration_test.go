@@ -781,6 +781,10 @@ func createAuthServiceWithMailHog(t *testing.T, tc *e2e.IntegrationTestContext) 
 		BcryptCost:     4, // Lower cost for tests
 		SignupEnabled:  true,
 		TOTPIssuer:     "Fluxbase",
+		// The reset-link tests pass a redirect_to on localhost:3000; the
+		// link-origin allowlist rejects anything not listed here or in the
+		// base URL.
+		AllowedRedirectOrigins: []string{"http://localhost:3000"},
 	}
 
 	// Create email config for MailHog. The SMTP host follows
