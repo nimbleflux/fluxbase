@@ -75,11 +75,13 @@ func (a *KBAgent) Run(ctx context.Context, state *State) error {
 	// synthesis is engaged. If this is the only agent on the route and
 	// synthesis was skipped, the chat_handler_message.go path emits the
 	// final response in one shot.
+	maxTokens, temperature := resolveGenerationParams(chatbot, provider)
+
 	req := &ChatRequest{
 		Messages:    messages,
 		Model:       model,
-		MaxTokens:   chatbot.MaxTokens,
-		Temperature: chatbot.Temperature,
+		MaxTokens:   maxTokens,
+		Temperature: temperature,
 		Stream:      false,
 	}
 
@@ -158,6 +160,8 @@ func (a *ActionAgent) Run(ctx context.Context, state *State) error {
 		model = override
 	}
 
+	maxTokens, temperature := resolveGenerationParams(chatbot, provider)
+
 	var finalContent string
 	for iter := 0; iter < maxIters; iter++ {
 		if ctx.Err() != nil {
@@ -167,8 +171,8 @@ func (a *ActionAgent) Run(ctx context.Context, state *State) error {
 		req := &ChatRequest{
 			Messages:    messages,
 			Model:       model,
-			MaxTokens:   chatbot.MaxTokens,
-			Temperature: chatbot.Temperature,
+			MaxTokens:   maxTokens,
+			Temperature: temperature,
 			Tools:       tools,
 			Stream:      false,
 		}
@@ -346,11 +350,13 @@ func (a *ChatAgent) Run(ctx context.Context, state *State) error {
 		model = override
 	}
 
+	maxTokens, temperature := resolveGenerationParams(chatbot, provider)
+
 	req := &ChatRequest{
 		Messages:    messages,
 		Model:       model,
-		MaxTokens:   512, // chat responses should be short
-		Temperature: chatbot.Temperature,
+		MaxTokens:   maxTokens,
+		Temperature: temperature,
 		Stream:      false,
 	}
 

@@ -10,6 +10,37 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
+// resolveGenerationParams returns max_tokens and temperature for a turn: the
+// chatbot's annotation when it sets them, else the provider's configured
+// value (admin UI), else the chatbot default that DefaultChatbotConfig put on
+// the chatbot.
+func resolveGenerationParams(chatbot *Chatbot, provider Provider) (maxTokens int, temperature float64) {
+	maxTokens, temperature = chatbot.MaxTokens, chatbot.Temperature
+	if chatbot.HasMaxTokens && chatbot.HasTemperature {
+		return maxTokens, temperature
+	}
+	rc, ok := provider.(interface{ RawConfig() map[string]string })
+	if !ok {
+		return maxTokens, temperature
+	}
+	rawCfg := rc.RawConfig()
+	if !chatbot.HasMaxTokens {
+		if v := rawCfg["max_tokens"]; v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				maxTokens = n
+			}
+		}
+	}
+	if !chatbot.HasTemperature {
+		if v := rawCfg["temperature"]; v != "" {
+			if t, err := strconv.ParseFloat(v, 64); err == nil {
+				temperature = t
+			}
+		}
+	}
+	return maxTokens, temperature
+}
+
 // handleMessage handles a user message
 func (h *ChatHandler) handleMessage(ctx context.Context, chatCtx *ChatContext, msg *ClientMessage) {
 	start := time.Now()
@@ -176,7 +207,7 @@ func (h *ChatHandler) handleMessage(ctx context.Context, chatCtx *ChatContext, m
 	// we fall back to the legacy ReAct loop below so a supervisor bug never
 	// breaks the chatbot entirely.
 	if chatbot.ReasoningMode == "supervisor" && h.canRunSupervisor(chatbot) {
-		supervisorRan, supervisorErr := h.runSupervisorTurn(ctx, chatCtx, chatbot, msg, userID, provider)
+		supervisorRan, supervisorErr := h.runSupervisorTurn(ctx, chatCtx, chatbot, msg, userID, provider, start)
 		if supervisorRan && supervisorErr == nil {
 			return
 		}
@@ -317,30 +348,7 @@ func (h *ChatHandler) handleMessage(ctx context.Context, chatCtx *ChatContext, m
 			Bool("has_used_think", hasUsedThink).
 			Msg("Tools available for chatbot")
 
-		// Resolve max_tokens and temperature: chatbot annotation takes precedence,
-		// then provider config (admin UI), then hardcoded defaults from
-		// DefaultChatbotConfig (already in chatbot.MaxTokens / chatbot.Temperature).
-		maxTokens := chatbot.MaxTokens
-		temperature := chatbot.Temperature
-		if !chatbot.HasMaxTokens || !chatbot.HasTemperature {
-			if rc, ok := provider.(interface{ RawConfig() map[string]string }); ok {
-				rawCfg := rc.RawConfig()
-				if !chatbot.HasMaxTokens {
-					if v := rawCfg["max_tokens"]; v != "" {
-						if n, err := strconv.Atoi(v); err == nil && n > 0 {
-							maxTokens = n
-						}
-					}
-				}
-				if !chatbot.HasTemperature {
-					if v := rawCfg["temperature"]; v != "" {
-						if t, err := strconv.ParseFloat(v, 64); err == nil {
-							temperature = t
-						}
-					}
-				}
-			}
-		}
+		maxTokens, temperature := resolveGenerationParams(chatbot, provider)
 
 		// Create chat request
 		chatReq := &ChatRequest{

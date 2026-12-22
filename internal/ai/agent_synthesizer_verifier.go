@@ -73,11 +73,12 @@ func (a *SynthesizerAgent) Run(ctx context.Context, state *State) error {
 		model = override
 	}
 
+	maxTokens, temperature := resolveGenerationParams(chatbot, provider)
 	req := &ChatRequest{
 		Messages:    messages,
 		Model:       model,
-		MaxTokens:   chatbot.MaxTokens,
-		Temperature: chatbot.Temperature,
+		MaxTokens:   maxTokens,
+		Temperature: temperature,
 		Stream:      false,
 	}
 

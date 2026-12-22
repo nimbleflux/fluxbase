@@ -94,6 +94,7 @@ func (a *SQLAgent) Run(ctx context.Context, state *State) error {
 		}
 	}
 
+	maxTokens, temperature := resolveGenerationParams(chatbot, provider)
 	toolCallCount := 0
 	var finalContent string
 
@@ -105,8 +106,8 @@ func (a *SQLAgent) Run(ctx context.Context, state *State) error {
 		req := &ChatRequest{
 			Messages:    messages,
 			Model:       model,
-			MaxTokens:   chatbot.MaxTokens,
-			Temperature: chatbot.Temperature,
+			MaxTokens:   maxTokens,
+			Temperature: temperature,
 			Tools:       tools,
 			Stream:      false,
 		}

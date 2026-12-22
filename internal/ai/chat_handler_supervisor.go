@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/rs/zerolog/log"
 
@@ -32,7 +33,7 @@ func (h *ChatHandler) canRunSupervisor(chatbot *Chatbot) bool {
 //     and falls back to the legacy ReAct loop for safety.
 //   - ran=false: supervisor couldn't start (e.g., no provider). Caller
 //     falls through to the legacy path silently.
-func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContext, chatbot *Chatbot, msg *ClientMessage, userID string, provider Provider) (bool, error) {
+func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContext, chatbot *Chatbot, msg *ClientMessage, userID string, provider Provider, start time.Time) (bool, error) {
 	if provider == nil {
 		return false, nil
 	}
@@ -149,7 +150,7 @@ func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContex
 
 	// Record metrics
 	if h.metrics != nil {
-		h.metrics.RecordAIChatRequest(chatbot.Name, "success", 0)
+		h.metrics.RecordAIChatRequest(chatbot.Name, "success", time.Since(start))
 		h.metrics.RecordAITokens(chatbot.Name, totalUsage.PromptTokens, totalUsage.CompletionTokens)
 	}
 
