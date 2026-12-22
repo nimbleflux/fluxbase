@@ -669,8 +669,9 @@ usually means the embedding provider is rate-limiting or down:
 2. Documents retry automatically (recovery sweep every 5 minutes, max 3
    attempts, then fail terminally). Reprocess a failed document explicitly via
    the admin document endpoints.
-3. OCR availability: OCR requires the full Docker image (Tesseract + poppler).
-   The `-lite` image logs a warning and self-disables OCR.
+3. OCR availability: OCR requires a build with Tesseract + poppler, which the
+   Docker image includes by default. A build made with `WITH_OCR=false` logs a
+   warning and self-disables OCR.
 
 ### Knowledge base / RAG operations
 

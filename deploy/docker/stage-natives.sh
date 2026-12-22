@@ -1,7 +1,7 @@
 #!/bin/sh
 # stage-natives.sh — collect the native libraries, dlopen'ed modules and data
 # files that the server needs into a staging root, for a distroless runtime
-# image (which has no package manager). Used by the runtime-full-distroless
+# image (which has no package manager). Used by the runtime-full stage
 # stage of the Dockerfile.
 #
 # Usage: stage-natives.sh <staging-root> <base-root> <path>...

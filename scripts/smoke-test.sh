@@ -4,23 +4,22 @@
 #
 # Brings up nothing itself; pair with deploy/docker-compose.smoke.yml. The CI
 # job (and local use) does:
-#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.smoke.yml up -d --wait
-#   ./scripts/smoke-test.sh --flavor <full|lite> [options]
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.smoke.yml up -d
+#   ./scripts/smoke-test.sh [options]
 #
 # What this verifies (the "does the Fluxbase setup actually work?" check):
-#   1. GET /health returns 200 with status=ok AND database=connected.
+#   1. GET /health returns 200 with status=ok (the handler pings the database;
+#      a broken database answers 503, which the poll rejects).
 #   2. GET / returns 200 (root health, DB-ready).
-#   3. The running container matches the image flavor under test:
-#        - GET /api/v1/storage/config/transforms reports enabled=true for
-#          full (libvips) and enabled=false for lite.
-#        - full: libvips initializes ("Image transformations enabled") and
-#          Tesseract is present in the container.
-#        - lite: the image variant label is "lite" and the logs do not claim
-#          "Image transformations enabled" or "OCR service initialized".
+#   3. The running image advertises what it can do:
+#        - GET /api/v1/storage/config/transforms reports enabled=true (libvips)
+#          and the logs say "Image transformations enabled".
+#        - The OCR init appears in the logs when AI is enabled.
 #   4. An edge function is created and invoked, and must return a value
-#      computed by the Deno runtime. Both flavors ship Deno and it has to
-#      actually start: the lite image once shipped without libgcc_s.so.1, so
-#      /health stayed green while every function and job invocation failed
+#      computed by the Deno runtime. Nothing above the HTTP layer starts Deno,
+#      so a broken runtime (a missing shared library, a wrong architecture)
+#      passes every other check in this file: the image once shipped without
+#      libgcc_s.so.1 and /health stayed green while every invocation failed
 #      with "exit status 127". Needs the service role key from the stack's env
 #      file (--env-file deploy/.smoke.env).
 #   5. Nothing is uploaded here, so an actual resize is not asserted by this
@@ -38,7 +37,6 @@ GREEN=$'\033[0;32m'
 YELLOW=$'\033[1;33m'
 NC=$'\033[0m'
 
-FLAVOR=""
 BASE_URL="http://localhost:8080"
 COMPOSE_FILES=( -f deploy/docker-compose.yml -f deploy/docker-compose.smoke.yml )
 ENV_FILES=()
@@ -49,12 +47,11 @@ TIMEOUT=300  # seconds to wait for /health (a fresh stack runs ~150 migrations)
 
 usage() {
     cat <<'EOF'
-Usage: scripts/smoke-test.sh --flavor <full|lite> [--base-url URL] [--compose-file FILE...]
+Usage: scripts/smoke-test.sh [--base-url URL] [--compose-file FILE...]
 
 Verifies a running Fluxbase stack (brought up via docker-compose.smoke.yml).
 
 Options:
-  --flavor full|lite   Image flavor under test (default: full).
   --base-url URL       Base URL of the running stack (default: http://localhost:8080).
   --compose-file FILE  Additional compose -f file(s); the smoke overlay is
                        always included. May be repeated. Used only for log
@@ -69,7 +66,6 @@ EOF
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --flavor) FLAVOR="$2"; shift 2 ;;
         --base-url) BASE_URL="$2"; shift 2 ;;
         --compose-file) COMPOSE_FILES+=( -f "$2" ); shift 2 ;;
         --env-file) ENV_FILES+=( "$2" ); shift 2 ;;
@@ -77,12 +73,6 @@ while [ $# -gt 0 ]; do
         *) echo "${RED}Error: unknown argument '$1'${NC}" >&2; usage >&2; exit 1 ;;
     esac
 done
-
-[ -z "$FLAVOR" ] && FLAVOR="${FLAVOR:-full}"
-if [ "$FLAVOR" != "full" ] && [ "$FLAVOR" != "lite" ]; then
-    echo "${RED}Error: --flavor must be 'full' or 'lite' (got '$FLAVOR')${NC}" >&2
-    exit 1
-fi
 
 pass() { echo "${GREEN}✓ $1${NC}"; }
 fail() { echo "${RED}✗ $1${NC}" >&2; }
@@ -107,7 +97,7 @@ refresh_stack_log() {
 has_log() { grep -aqF -- "$1" "$STACK_LOG"; }
 
 # --- 1. Health check (poll until ready or timeout) ----------------------------
-info "Waiting for Fluxbase health at $BASE_URL/health (flavor=$FLAVOR, up to ${TIMEOUT}s)..."
+info "Waiting for Fluxbase health at $BASE_URL/health (up to ${TIMEOUT}s)..."
 HEALTH_OK=false
 for _ in $(seq 1 "$TIMEOUT"); do
     if body=$(curl -fsS "$BASE_URL/health" 2>/dev/null); then
@@ -129,8 +119,9 @@ if ! echo "$body" | grep -q '"status"[[:space:]]*:[[:space:]]*"ok"'; then
     exit 1
 fi
 
-# status=ok already means the database is connected: handleHealth reports
-# "degraded" with a 503 when its database ping fails, which the -f above rejects.
+# status=ok already means the database is connected: handleHealth answers
+# 503 with status=degraded when its database ping fails, and the poll above
+# only accepts a 200.
 pass "GET /health -> status=ok (database pinged)"
 
 # --- 2. Root health -----------------------------------------------------------
@@ -141,8 +132,8 @@ if ! curl -fsS "$BASE_URL/" >/dev/null 2>&1; then
 fi
 pass "GET / -> 2xx"
 
-# --- 3. Flavor-specific startup-log assertion --------------------------------
-info "Inspecting Fluxbase startup logs for flavor=$FLAVOR signals..."
+# --- 3. Startup-log and capability assertions ---------------------------------
+info "Inspecting Fluxbase startup logs for capability signals..."
 refresh_stack_log
 
 # Image transformations must be advertised only when the build can perform
@@ -154,74 +145,30 @@ if [ -z "$TRANSFORMS" ]; then
     exit 1
 fi
 
-if [ "$FLAVOR" = "full" ]; then
-    # Full image: libvips build with Tesseract installed. Whether OCR actually
-    # initializes depends on AI being enabled, so assert the absence of the
-    # lite-specific disable signals rather than the presence of OCR init. The
-    # key regression we guard against: the binary must NOT be the stub-only
-    # build. Check tesseract in the container and libvips in the logs.
-    if echo "$TRANSFORMS" | grep -q '"enabled"[[:space:]]*:[[:space:]]*true'; then
-        pass "full: image transformations advertised"
-    else
-        fail "full: /storage/config/transforms does not report enabled=true: $TRANSFORMS"
-        dump_logs
-        exit 1
-    fi
-    if has_log "Image transformations enabled"; then
-        pass "full: libvips initialized (log)"
-    else
-        fail "full: no 'Image transformations enabled' log (stub build?)"
-        dump_logs
-        exit 1
-    fi
-    if docker compose "${COMPOSE_FILES[@]}" exec -T fluxbase sh -c 'command -v tesseract' >/dev/null 2>&1; then
-        pass "full: tesseract binary present in container"
-    else
-        # distroless has no sh; fall back to checking the log for OCR init.
-        if has_log "OCR service initialized"; then
-            pass "full: OCR service initialized (log)"
-        else
-            fail "full: tesseract not found and no 'OCR service initialized' log"
-            dump_logs
-            exit 1
-        fi
-    fi
+if echo "$TRANSFORMS" | grep -q '"enabled"[[:space:]]*:[[:space:]]*true'; then
+    pass "image transformations advertised"
 else
-    # Lite image is the stub build (distroless, no apt). We cannot exec sh in
-    # distroless, so assert via the image label and the logs: it must not
-    # claim capabilities it does not have, and must say why.
-    VARIANT=$(docker inspect "fluxbase-smoke:local-$FLAVOR" \
-        --format '{{index .Config.Labels "org.opencontainers.image.variant"}}' 2>/dev/null || true)
-    if [ "$VARIANT" = "lite" ]; then
-        pass "lite: image variant label = lite"
-    else
-        # If the label isn't reachable, fall back to confirming the binary runs
-        # without the OCR libraries (acceptable soft check).
-        echo "${YELLOW}! lite: variant label not inspectable ('$VARIANT'); skipping hard assertion${NC}"
-    fi
-    if echo "$TRANSFORMS" | grep -q '"enabled"[[:space:]]*:[[:space:]]*false'; then
-        pass "lite: image transformations not advertised"
-    else
-        fail "lite: /storage/config/transforms must report enabled=false: $TRANSFORMS"
-        dump_logs
-        exit 1
-    fi
-    if has_log "Image transformations enabled" || has_log "OCR service initialized"; then
-        fail "lite: logs claim libvips/OCR capabilities the stub build cannot provide"
-        dump_logs
-        exit 1
-    fi
-    pass "lite: logs do not claim libvips/OCR"
-    if has_log "this build has no libvips"; then
-        pass "lite: no-libvips warning logged"
-    else
-        echo "${YELLOW}! lite: expected 'this build has no libvips' warning not found (transforms disabled in config?)${NC}"
-    fi
+    fail "/storage/config/transforms does not report enabled=true (built with WITH_VIPS=false?): $TRANSFORMS"
+    dump_logs
+    exit 1
+fi
+if has_log "Image transformations enabled"; then
+    pass "libvips initialized (log)"
+else
+    fail "no 'Image transformations enabled' log (stub build?)"
+    dump_logs
+    exit 1
+fi
+# distroless has no shell, so tesseract cannot be exec'd in the container;
+# whether OCR actually initializes depends on AI being enabled, so fall back
+# to the log signal.
+if has_log "OCR service initialized"; then
+    pass "OCR service initialized (log)"
+else
+    echo "${YELLOW}! no 'OCR service initialized' log (AI disabled? Tesseract presence is asserted by the build)${NC}"
 fi
 
 # --- 4. Edge function runtime starts and runs code ----------------------------
-# Nothing above the HTTP layer starts Deno, so a broken runtime (a missing
-# shared library, a wrong architecture) passes every other check in this file.
 SERVICE_ROLE_KEY=""
 for f in ${ENV_FILES[@]+"${ENV_FILES[@]}"}; do
     if [ -f "$f" ] && grep -qE '^FLUXBASE_SERVICE_ROLE_KEY=.+' "$f"; then
@@ -273,4 +220,4 @@ else
 fi
 
 echo ""
-echo "${GREEN}=== Smoke test PASSED (flavor=$FLAVOR) ===${NC}"
+echo "${GREEN}=== Smoke test PASSED ===${NC}"

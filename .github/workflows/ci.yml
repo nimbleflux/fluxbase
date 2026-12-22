@@ -1646,7 +1646,7 @@ jobs:
           path: dist/fluxbase-${{ matrix.goos }}-${{ matrix.goarch }}
 
   docker:
-    name: Docker Build Test (${{ matrix.flavor }})
+    name: Docker Build Test
     runs-on: ubuntu-latest
     needs: [changes]
     if: >-
@@ -1655,21 +1655,6 @@ jobs:
       needs.changes.outputs.docker == 'true' ||
       needs.changes.outputs.go == 'true' ||
       needs.changes.outputs.ci-config == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        # Verify every image flavor compiles end-to-end. full is the default
-        # (CGO + ocr/vips tags, Debian); lite is the distroless build without
-        # media libraries; distroless is the opt-in full-capability image
-        # without a shell (its stage starts Deno at build time, so a runtime
-        # that cannot load fails here instead of shipping).
-        include:
-          - flavor: full
-            target: runtime-full
-          - flavor: lite
-            target: runtime-lite
-          - flavor: distroless
-            target: runtime-full-distroless
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -1682,12 +1667,11 @@ jobs:
           context: .
           platforms: linux/amd64
           push: false
-          target: ${{ matrix.target }}
-          build-args: |
-            FLAVOR=${{ matrix.flavor == 'distroless' && 'full' || matrix.flavor }}
-          cache-from: type=gha,scope=${{ matrix.flavor }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.flavor }}
-          tags: ghcr.io/${{ github.repository }}:test-${{ matrix.flavor }}
+          # The final stage is the runtime image. It starts Deno at build time,
+          # so a runtime that cannot load fails here instead of shipping.
+          cache-from: type=gha,scope=docker
+          cache-to: type=gha,mode=max,scope=docker
+          tags: ghcr.io/${{ github.repository }}:test
 
   docker-docs:
     name: Docker Docs Build Test
@@ -1821,13 +1805,13 @@ jobs:
 
   # ===========================================================================
   # Part F.4: Setup smoke — verify a fresh Fluxbase stack actually boots and
-  # serves traffic, for BOTH image flavors. Builds the image from this branch's
-  # source, brings up the stack via the documented docker-compose path, runs
-  # scripts/smoke-test.sh, dumps logs on failure, and always tears down.
+  # serves traffic. Builds the image from this branch's source, brings up the
+  # stack via the documented docker-compose path, runs scripts/smoke-test.sh,
+  # dumps logs on failure, and always tears down.
   # Modeled on the Wayli e2e-setup job.
   # ===========================================================================
   docker-smoke:
-    name: Setup Smoke (${{ matrix.flavor }})
+    name: Setup Smoke
     runs-on: ubuntu-latest
     needs: [changes]
     if: >-
@@ -1836,19 +1820,13 @@ jobs:
       needs.changes.outputs.docker == 'true' ||
       needs.changes.outputs.go == 'true' ||
       needs.changes.outputs.ci-config == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        flavor: [full, lite]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Build Fluxbase image from source
         run: |
           docker build \
-            --build-arg FLAVOR=${{ matrix.flavor }} \
-            --target ${{ matrix.flavor == 'lite' && 'runtime-lite' || 'runtime-full' }} \
-            -t fluxbase-smoke:local-${{ matrix.flavor }} \
+            -t fluxbase-smoke:local \
             -f Dockerfile .
 
       # Generate secrets non-interactively (the script's --stdout mode writes a
@@ -1858,12 +1836,9 @@ jobs:
           bash deploy/generate-keys.sh --stdout > deploy/.smoke.env
 
       - name: Bring up the stack
-        env:
-          FLAVOR: ${{ matrix.flavor }}
-          TARGET: ${{ matrix.flavor == 'lite' && 'runtime-lite' || 'runtime-full' }}
         run: |
           # Start detached WITHOUT --wait: the smoke overlay disables the
-          # healthcheck (the lite image is distroless and has no wget), and a
+          # healthcheck (the image is distroless and has no wget), and a
           # fresh stack runs ~150 schema migrations on first boot. The
           # smoke-test.sh script polls GET /health (up to 300s) as the real
           # readiness gate.
@@ -1874,12 +1849,11 @@ jobs:
             up -d
 
       # The env file carries the service role key the script uses to create and
-      # invoke an edge function: both flavors ship Deno, and a runtime that
-      # cannot start still passes /health.
+      # invoke an edge function: a runtime that cannot start still passes
+      # /health.
       - name: Run setup smoke
         run: |
           bash scripts/smoke-test.sh \
-            --flavor ${{ matrix.flavor }} \
             --compose-file deploy/docker-compose.yml \
             --compose-file deploy/docker-compose.smoke.yml \
             --env-file deploy/.smoke.env

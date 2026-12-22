@@ -19,62 +19,46 @@ Fluxbase provides official Docker images with:
 
 ## Image Variants
 
-Fluxbase ships two image variants from a single Dockerfile. The **full** image
-is the default (the unsuffixed tag); **lite** is opt-in via a `-lite` tag suffix.
+Fluxbase ships **one** image. It is built on a distroless base — no shell and
+no package manager inside the container — and carries the full capability set:
+OCR (Tesseract), image transformations (libvips), the Deno runtime for edge
+functions and jobs, and `pgschema` for declarative schemas.
 
-| Variant | Tag example | Base | Includes | Download | On disk |
-| --- | --- | --- | --- | --- | --- |
-| **full** (default) | `:2026.8.7`, `:latest` | `debian:bookworm-slim` | Shell; OCR (Tesseract); image transformations (libvips) | ~185 MB | ~512 MB |
-| **lite** | `:2026.8.7-lite`, `:latest-lite` | distroless (`base-debian12`) | None of the above, and no shell | ~95 MB | ~261 MB |
+| Tag example | Base | Includes | Download | On disk |
+| --- | --- | --- | --- | --- |
+| `:2026.12.4`, `:latest` | distroless (`base-debian12`) | OCR (Tesseract); image transformations (libvips); Deno; `pgschema` | ~155 MiB | ~426 MB |
 
-Sizes are for the `linux/amd64` images: "download" is the compressed size
-pulled from the registry and "on disk" is the unpacked image. Both variants
-include the Deno runtime for edge functions and jobs and `pgschema` for
-declarative schemas. Neither includes ffmpeg, wget or unzip; the full image
-keeps `curl` for checks and debugging from inside the container. User code
-cannot start subprocesses at all, so media work is done in JavaScript (see
+Sizes are for the `linux/amd64` image: "download" is the compressed size
+pulled from the registry and "on disk" is the unpacked image. The image does
+not include ffmpeg, wget, unzip, `curl` or a shell — user code cannot start
+subprocesses at all, so media work is done in JavaScript (see
 [Jobs: image processing](/guides/jobs/#image-processing)).
 
-### Which should I use?
-
-- **full** — the safe default. Use this if you rely on either of: OCR for
-  scanned or image-based PDFs in AI knowledge bases, or storage image
-  transformations (resize/reformat via libvips). It also has a shell, which
-  makes `docker exec` debugging possible.
-- **lite** — half the download and a smaller attack surface: no shell, no
-  package manager, and none of the image-processing libraries. Best when you
-  don't need OCR or image transforms. Missing capabilities self-disable at
-  runtime: the service starts normally, logs a warning, `GET
-  /api/v1/storage/config/transforms` reports `"enabled": false`, and image-based
-  PDFs are rejected with a clear message instead of being indexed empty.
-
-:::caution
-`-lite` images published up to and including `2026.12.3` cannot start the Deno
-runtime, so every edge function invocation and Deno job on them fails with
-`Execution failed: exit status 127` (the image lacked the `libgcc_s.so.1`
-shared library; `/health` stayed green). This is fixed in the next release. On
-an older `-lite` tag, switch to the full image if you run functions or jobs.
+:::note[Removed variants]
+The former `-lite` tag (distroless without media libraries) is gone: the
+single image is already distroless, and the full capability set costs ~60 MiB
+of download. If you pinned `-lite`, move to the unsuffixed tag. `-lite`
+images published up to and including `2026.12.3` could not start the Deno
+runtime at all (every function invocation failed with `exit status 127`
+behind a green `/health`).
 :::
 
 ```bash
-# Default (full)
 docker pull ghcr.io/nimbleflux/fluxbase:latest
-
-# Lite
-docker pull ghcr.io/nimbleflux/fluxbase:latest-lite
 ```
 
 ### Health checks
 
-Both images define the same built-in health check, which needs neither a shell
-nor wget:
+The image is distroless: there is no shell and no `curl` inside the container.
+Its built-in health check needs neither:
 
 ```bash
 fluxbase-server healthcheck   # GETs /livez over loopback; exit code 0 when healthy
 ```
 
 It takes the port from `FLUXBASE_SERVER_ADDRESS` and accepts `-url` and
-`-timeout`. Use it for Compose health checks:
+`-timeout`. Use it for Compose health checks (exec form — a `CMD-SHELL` check
+would need a shell):
 
 ```yaml
 healthcheck:
@@ -86,42 +70,17 @@ and `/health`.
 
 ### Building without OCR or image transforms
 
-OCR and libvips account for about a third of the full image. If you build from
+OCR and libvips account for about a third of the image. If you build from
 source and need neither, they are independent build arguments:
 
 ```bash
 docker build --build-arg WITH_OCR=false --build-arg WITH_VIPS=false -t fluxbase .
 ```
 
-This keeps the Debian base (shell included) and gives a ~120 MB download. The
-two features then self-disable exactly as they do on lite. The `-lite` tag
-(`FLAVOR=lite`, target `runtime-lite`) always builds without them.
-
-### Full capabilities on distroless (build it yourself)
-
-Debian is in the full image for its shell and package manager only. Every
-native library the server needs (libvips, Tesseract and their dependencies)
-can be collected at build time instead. The `runtime-full-distroless` stage
-does that, with the same capabilities as the full image on the same
-distroless base as lite:
-
-```bash
-make docker-build FLAVOR=distroless
-# or
-docker build --target runtime-full-distroless -t fluxbase:distroless .
-```
-
-| Variant | On disk | Download | Shell and `curl` in the container |
-| --- | --- | --- | --- |
-| full (Debian) | ~512 MB | ~175 MiB | yes |
-| distroless full | ~426 MB | ~152 MiB | no |
-
-It is not published and still experimental: CI builds it and it has been
-exercised end to end (OCR ingestion, image transformations, edge functions),
-but only on `linux/amd64`. Before choosing it over the full image, check
-that nothing in your tooling runs a shell or `curl` inside the container:
-use `fluxbase-server healthcheck` for health checks and the HTTP endpoints
-for everything else.
+The two features then self-disable at runtime: the service starts normally,
+logs a warning, `GET /api/v1/storage/config/transforms` reports
+`"enabled": false`, and image-based PDFs are rejected with a clear message
+instead of being indexed empty.
 
 ## Quick Start
 
@@ -754,6 +713,15 @@ deploy:
 
 ### Check before you upgrade
 
+- **The image is now distroless and single-variant.** There is no shell, no
+  `curl` and no package manager inside the container, and the `-lite` tag is
+  gone. Health checks must use the built-in probe (`test: ["CMD",
+  "fluxbase-server", "healthcheck"]` in Compose — exec form, no shell — or
+  httpGet probes in Kubernetes); anything that ran commands inside the
+  container (`docker exec <ctr> curl/sh`, package installs) moves to the HTTP
+  API or the host. If you pinned `-lite`, switch to the unsuffixed tag; the
+  unsuffixed image is ~426 MB on disk (~155 MiB download), smaller than both
+  previous variants.
 - **Password-reset links** (`redirect_to`): a request to `POST /api/v1/auth/password/reset` that
   passes a `redirect_to` is now refused with `400 REDIRECT_URL_NOT_ALLOWED` unless its origin is
   the public base URL, an entry of `cors.allowed_origins`, or one of `auth.allowed_redirect_origins`.

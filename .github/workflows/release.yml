@@ -1045,26 +1045,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Two image flavors from one Dockerfile:
-        #   full = default image (OCR + libvips image transforms)
-        #   lite = smaller distroless image (no OCR/transforms)
-        flavor: [full, lite]
+        # One image flavor from one Dockerfile: the distroless runtime with
+        # full capabilities (OCR + libvips image transforms).
         # arch MUST be a matrix key: if it only appears in include entries, all
-        # includes merge into the same flavor combo and the last one wins
-        # (arm64), silently dropping the amd64 builds.
+        # includes merge into the same combo and the last one wins (arm64),
+        # silently dropping the amd64 builds.
         arch: [amd64, arm64]
         include:
-          - flavor: full
-            arch: amd64
+          - arch: amd64
             runner: ubuntu-latest
-          - flavor: full
-            arch: arm64
-            runner: ubuntu-24.04-arm
-          - flavor: lite
-            arch: amd64
-            runner: ubuntu-latest
-          - flavor: lite
-            arch: arm64
+          - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
@@ -1081,7 +1071,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push ${{ matrix.flavor }}/${{ matrix.arch }} image
+      - name: Build and push ${{ matrix.arch }} image
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
@@ -1096,22 +1086,19 @@ jobs:
           # the image so consumers can verify the build supply chain.
           provenance: ${{ inputs.dry_run && 'false' || 'mode=max' }}
           sbom: ${{ !inputs.dry_run }}
-          # full is the default image (unsuffixed arch tag); lite uses -lite.
-          # --target selects the runtime stage; FLAVOR selects the go-builder config.
-          target: ${{ matrix.flavor == 'lite' && 'runtime-lite' || 'runtime-full' }}
-          tags: ghcr.io/${{ github.repository }}:${{ needs.get-version.outputs.version }}${{ matrix.flavor == 'lite' && '-lite' || '' }}-${{ matrix.arch }}
+          # The final stage is the runtime image (no --target needed).
+          tags: ghcr.io/${{ github.repository }}:${{ needs.get-version.outputs.version }}-${{ matrix.arch }}
           build-args: |
-            FLAVOR=${{ matrix.flavor }}
             VERSION=${{ needs.get-version.outputs.version }}
             COMMIT=${{ github.sha }}
             BUILD_DATE=${{ github.event.repository.updated_at }}
-          cache-from: type=gha,scope=${{ matrix.flavor }}-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.flavor }}-${{ matrix.arch }}
+          cache-from: type=gha,scope=docker-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=docker-${{ matrix.arch }}
 
       - name: Verify the loaded image starts (dry run)
         if: inputs.dry_run
         env:
-          IMAGE: ghcr.io/${{ github.repository }}:${{ needs.get-version.outputs.version }}${{ matrix.flavor == 'lite' && '-lite' || '' }}-${{ matrix.arch }}
+          IMAGE: ghcr.io/${{ github.repository }}:${{ needs.get-version.outputs.version }}-${{ matrix.arch }}
         run: |
           echo "Booting $IMAGE --version against the locally loaded image"
           OUT=$(docker run --rm "$IMAGE" --version)
@@ -1135,7 +1122,7 @@ jobs:
           cosign sign --yes "ghcr.io/${{ github.repository }}@${DIGEST}"
 
   publish-docker-manifest:
-    name: Create Docker Multi-arch Manifest (${{ matrix.flavor }})
+    name: Create Docker Multi-arch Manifest
     needs: [get-version, publish-docker-arch]
     if: always() && inputs.publish_docker && !inputs.dry_run && needs.publish-docker-arch.result == 'success'
     # id-token: write → cosign keyless signing of the merged index
@@ -1143,10 +1130,6 @@ jobs:
       contents: read
       packages: write
       id-token: write
-    strategy:
-      fail-fast: false
-      matrix:
-        flavor: [full, lite]
     runs-on: ubuntu-latest
     steps:
       - name: Log in to GitHub Container Registry
@@ -1156,15 +1139,12 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Compute tags for this flavor
+      - name: Compute tags
         id: tags
         env:
           VERSION: ${{ needs.get-version.outputs.version }}
           IS_PRERELEASE: ${{ needs.get-version.outputs.is_prerelease }}
-          FLAVOR: ${{ matrix.flavor }}
         run: |
-          # full is the default image (unsuffixed tags); lite appends -lite.
-          if [ "$FLAVOR" = "lite" ]; then SUFFIX="-lite"; else SUFFIX=""; fi
           IMG="ghcr.io/${{ github.repository }}"
 
           # Parse major.minor from VERSION (e.g. 2026.8.6 -> 2026.8, 2026).
@@ -1172,13 +1152,13 @@ jobs:
           MAJOR=$(echo "$MAJOR_MINOR" | cut -d. -f1)
 
           TAGS=""
-          TAGS="$TAGS ${IMG}:${VERSION}${SUFFIX}"
+          TAGS="$TAGS ${IMG}:${VERSION}"
           if [ "$IS_PRERELEASE" = "false" ]; then
-            TAGS="$TAGS ${IMG}:${MAJOR_MINOR}${SUFFIX}"
-            TAGS="$TAGS ${IMG}:${MAJOR}${SUFFIX}"
-            TAGS="$TAGS ${IMG}:latest${SUFFIX}"
+            TAGS="$TAGS ${IMG}:${MAJOR_MINOR}"
+            TAGS="$TAGS ${IMG}:${MAJOR}"
+            TAGS="$TAGS ${IMG}:latest"
           else
-            TAGS="$TAGS ${IMG}:rc${SUFFIX}"
+            TAGS="$TAGS ${IMG}:rc"
           fi
 
           {
@@ -1189,13 +1169,12 @@ jobs:
 
       - name: Create and push multi-arch manifest
         env:
-          FLAVOR_SUFFIX: ${{ matrix.flavor == 'lite' && '-lite' || '' }}
           VERSION: ${{ needs.get-version.outputs.version }}
         run: |
           for TAG in ${{ steps.tags.outputs.tags }}; do
             docker buildx imagetools create -t "$TAG" \
-              "ghcr.io/${{ github.repository }}:${VERSION}${FLAVOR_SUFFIX}-amd64" \
-              "ghcr.io/${{ github.repository }}:${VERSION}${FLAVOR_SUFFIX}-arm64"
+              "ghcr.io/${{ github.repository }}:${VERSION}-amd64" \
+              "ghcr.io/${{ github.repository }}:${VERSION}-arm64"
           done
 
       - name: Install cosign
@@ -1206,10 +1185,9 @@ jobs:
         # normally pull the merged index (e.g. :latest), so the index digest
         # must be signed too or signature verification fails on the manifest.
         env:
-          FLAVOR_SUFFIX: ${{ matrix.flavor == 'lite' && '-lite' || '' }}
           VERSION: ${{ needs.get-version.outputs.version }}
         run: |
-          INDEX="ghcr.io/${{ github.repository }}:${VERSION}${FLAVOR_SUFFIX}"
+          INDEX="ghcr.io/${{ github.repository }}:${VERSION}"
           DIGEST=$(docker buildx imagetools inspect "$INDEX" --format '{{.Manifest.Digest}}')
           echo "Signing index $INDEX@${DIGEST}"
           cosign sign --yes "ghcr.io/${{ github.repository }}@${DIGEST}"
@@ -2145,21 +2123,18 @@ jobs:
         run: |
           VERSION="${{ needs.get-version.outputs.version }}"
           IMAGE="ghcr.io/${{ github.repository }}:${VERSION}"
-          LITE_IMAGE="ghcr.io/${{ github.repository }}:${VERSION}-lite"
 
-          for IMG in "$IMAGE" "$LITE_IMAGE"; do
-            echo "Testing Docker image: $IMG"
-            docker pull "$IMG"
+          echo "Testing Docker image: $IMAGE"
+          docker pull "$IMAGE"
 
-            OUT=$(docker run --rm "$IMG" --version)
-            echo "$OUT"
-            if ! echo "$OUT" | grep -q "$VERSION"; then
-              echo "::error::$IMG did not report version $VERSION — got: $OUT"
-              exit 1
-            fi
-          done
+          OUT=$(docker run --rm "$IMAGE" --version)
+          echo "$OUT"
+          if ! echo "$OUT" | grep -q "$VERSION"; then
+            echo "::error::$IMAGE did not report version $VERSION — got: $OUT"
+            exit 1
+          fi
 
-          echo "✅ Docker image smoke tests passed (full + lite)"
+          echo "✅ Docker image smoke tests passed"
 
       - name: Test NPM SDK installation
         if: needs.publish-npm-sdk.result == 'success'

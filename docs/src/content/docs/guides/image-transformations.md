@@ -17,13 +17,12 @@ Image transformations are applied at download time:
 Original files remain unchanged. Transformed images can be cached for performance.
 
 :::note
-Image transformations require a build with libvips: the **full** Docker image
-(the default, unsuffixed tag, e.g. `ghcr.io/nimbleflux/fluxbase:latest`). The
-`-lite` image, and any build made without the `vips` tag, cannot transform
-images. On those, `GET /api/v1/storage/config/transforms` reports
-`"enabled": false` and a transform request returns the **original, unresized
-image** rather than an error. Check that endpoint before relying on transformed
-dimensions. If you need transformations, use the full image.
+Image transformations require a build with libvips, which the Docker image
+includes by default (e.g. `ghcr.io/nimbleflux/fluxbase:latest`). A build made
+with `WITH_VIPS=false` cannot transform images: `GET
+/api/v1/storage/config/transforms` reports `"enabled": false` and a transform
+request returns the **original, unresized image** rather than an error. Check
+that endpoint before relying on transformed dimensions.
 :::
 
 ## Query Parameters
