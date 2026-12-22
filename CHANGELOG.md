@@ -7,6 +7,201 @@ This file is generated from the conventional-commit history by
 [git-cliff](https://github.com/orhun/git-cliff) at release time — do not
 hand-edit release sections. See RELEASING.md for the release process.
 
+## v2026.12.4-rc.1 (2026-12-22)
+
+
+### Bug fixes
+
+
+- **ci:** Make the govulncheck gate able to fail; build with Go 1.26.12 @bartcode
+
+- **auth:** Bind dashboard 2FA to the password-verified sign-in @bartcode
+
+- **api:** Keep request strings valid after the handler returns @bartcode
+
+- **storage:** Transform images again, persist content types, stretch on fit=fill @bartcode
+
+- **ai:** Load knowledge-base quota limits and run OCR on end-user uploads @bartcode
+
+- **runtime:** Bind default exports and harden the function bridge @bartcode
+
+- **api:** Empty lists are [] and upload foreign-key errors name the cause @bartcode
+
+- **docker:** Lite image could not start Deno @bartcode
+
+- **runtime:** An execution that cannot start returns a result, not nil @bartcode
+
+- **api:** Empty listings are arrays, not null @bartcode — **breaking change:** empty list responses previously serialized as null; they now serialize as []. Clients that checked `=== null` for "no rows" must check for an empty array instead.
+
+- **middleware:** Resolve a tenant slug in X-FB-Tenant to its id @bartcode
+
+- **auth:** Send password-reset links only to allowed origins @bartcode — **breaking change:** POST /api/v1/auth/password/reset now rejects a redirect_to whose origin is not the public base URL, an entry of cors.allowed_origins, or an auth.allowed_redirect_origins entry (400 REDIRECT_URL_NOT_ALLOWED). Previously any absolute http(s) URL was accepted and the reset token was mailed inside a link to it.
+
+- **ai:** Cap the size of one inbound chat WebSocket message @bartcode
+
+- **api:** GET /admin/users/:id returns one user, scoped to the caller's tenant @bartcode
+
+- **auth:** Dashboard logout revokes the refresh token @bartcode
+
+- **schema:** Tenant-reading definer functions are no longer publicly executable @bartcode
+
+- **ai:** Document scans tolerate a NULL error_message @bartcode
+
+- **ai:** Empty AI listings are arrays, not null @bartcode
+
+- **api,sdk:** Align upsert missing-column semantics with PostgREST @bartcode — **breaking change:** merge-duplicates upserts now set columns omitted from the payload to NULL by default (PostgREST semantics), on the batch and the single-row paths; previously they kept their existing values, and single-row upserts never applied conflict-update NULL-filling at all. Clients that relied on omitted fields keeping their values must send `Prefer: missing=default` or, with the SDK, pass `{ defaultToNull: false }`.
+
+- **dev:** Unbreak make dev, add a backend-only dev target @bartcode
+
+- **cli:** Gen types typescript accepts --schema @bartcode
+
+- **api:** An upsert no longer writes generated columns @bartcode
+
+- **api:** Generated Supabase types hold up in supabase-js @bartcode
+
+- **auth:** A refresh after anonymous conversion drops the anonymous claim @bartcode
+
+- **auth:** The anonymous sign-in response carries is_anonymous @bartcode
+
+- **api:** GraphQL keeps array columns as JSON @bartcode
+
+- **ai:** A chatbot without a provider runs on the default provider @bartcode
+
+- **ai:** A chatbot's request limits count messages, not chat starts @bartcode
+
+- **ai:** Conversation-ttl accepts the values the docs promise @bartcode
+
+- **ai:** The supervisor's agents use the chatbot's max-tokens and temperature @bartcode
+
+- **ai:** Cancel stops a chat turn and keeps the connection open @bartcode
+
+- **ai:** The SQL specialist obeys intent rules, and the response cache works @bartcode
+
+- **ai:** The supervisor routes follow-ups with history and reads real plans @bartcode
+
+- **ai:** The SQL specialist reads the schema from MCP when configured @bartcode
+
+- **ai:** The quota counters narrow to int with a cap, not a bare cast @bartcode
+
+
+### Build
+
+
+- **docker:** Drop ffmpeg, wget, gnupg and unzip from the runtime image @bartcode
+
+- **docker:** Opt-in distroless image with the full capabilities @bartcode
+
+- **docker:** One image, distroless by default @bartcode — **breaking change:** the -lite image tag is removed and the runtime image is distroless — no shell, no curl, no package manager inside the container (ffmpeg, unzip, wget and gnupg are gone too; sandboxed user code never had access to them). Health checks must use the built-in `fluxbase-server healthcheck` subcommand (exec form) or HTTP probes; `docker exec <ctr> sh` no longer works. Image size drops from ~878 MB to ~400 MB on disk (152 MiB pulled).
+
+
+### CI
+
+
+- SHA-pin the last action, pin the go tools, lint the SDKs, cap job time @bartcode
+
+- Docker jobs also run for the natives closure and the smoke stack @bartcode
+
+- Build the server package, not its single main.go file @bartcode
+
+- The integration e2e job needs more than 20 minutes @bartcode
+
+
+### Dependencies
+
+
+- **deps:** Update gradle to v9.9.4 [security] @renovate[bot]
+
+
+### Documentation
+
+
+- Supabase parity map — at-parity, partial, and roadmap @bartcode
+
+- **parity:** Live log tail and resumable uploads are shipped @bartcode
+
+- Finish removing the lite image from deployment guidance @bartcode
+
+- Gen types in the CLI reference; parity map matches what shipped @bartcode
+
+- The chatbot changes of this round — events, annotations, behaviour @bartcode
+
+
+### Features
+
+
+- **postgres:** PostgreSQL 19.0 image line (#491) @bartcode
+
+- **server:** Built-in healthcheck subcommand @bartcode
+
+- **auth:** Anonymous sign-in (Supabase signInAnonymously parity) @bartcode
+
+- **cli:** Fluxbase gen types typescript (Supabase gen types parity) @bartcode
+
+- **auth:** Self-service credential update completes anonymous conversion @bartcode
+
+- **database:** Schema introspection reports identity and generated columns @bartcode
+
+- **api:** The OpenAPI spec documents anonymous sign-up @bartcode
+
+- **ai:** Chat connections are kept alive and are closed when they end @bartcode
+
+- **ai:** The supervisor streams its answer, with an opt-out and row budgets @bartcode
+
+- **ai:** The supervisor offers only the agents this chatbot can run @bartcode
+
+- **ai:** Multi-agent routes run concurrently and survive a failing agent @bartcode
+
+- **ai:** A failed verification gets one repair pass, and the verdict ships @bartcode
+
+- **ai:** Chatbots can ask before a write runs @bartcode
+
+- **sdk,admin:** The test dialog shows the pipeline trace and answers confirmations @bartcode
+
+- **ai:** Per-user chat quotas live in the rate limit backend @bartcode
+
+- **ai:** Long conversations are summarized for the specialists @bartcode
+
+
+### Miscellaneous
+
+
+- Update version to 2026.12.3 in deployment files @github-actions[bot]
+
+- Remove the internal audit report from the public repo @bartcode
+
+- **hygiene:** Drop two dead functions, fix stale doc examples @bartcode
+
+- **release:** Render breaking-change descriptions in the release notes @bartcode
+
+- Review follow-ups in auth, ai and runtime @bartcode
+
+
+### Performance
+
+
+- **auth:** Write last_used_at at most once per key per interval @bartcode
+
+
+### Tests
+
+
+- **e2e:** Transforms are advertised only when the build has libvips @bartcode
+
+- **e2e:** Function requests carry the default tenant @bartcode
+
+- **smoke:** Status=ok on /health already implies the database is reachable @bartcode
+
+- Poll for async executions, pin the service-key lookup @bartcode
+
+- **runtime:** A hung Deno process is killed by timeout and cancellation @bartcode
+
+- **ai:** The pipeline scenarios walk whole turns over a real socket @bartcode
+
+- **ai:** The streamed-fallback reset test no longer assumes a database @bartcode
+
+- **auth:** The reset-link integration tests allow their redirect origin @bartcode
+
+
 ## v2026.12.3 (2026-12-11)
 
 
