@@ -214,7 +214,11 @@ func (a *SQLAgent) buildSchemaDescription(ctx context.Context) (string, error) {
 	if a.deps.SchemaBuilder == nil {
 		return "", nil
 	}
-	return a.deps.SchemaBuilder.BuildSchemaDescription(ctx, a.deps.Chatbot.AllowedSchemas, a.deps.Chatbot.AllowedTables)
+	authCtx := a.deps.MCPAuthCtx
+	if authCtx == nil && a.deps.ChatCtx != nil {
+		authCtx = ChatbotAuthContext(a.deps.ChatCtx, a.deps.Chatbot)
+	}
+	return a.deps.SchemaBuilder.BuildAgentSchemaDescription(ctx, a.deps.Chatbot, authCtx)
 }
 
 // executeSQL runs one SQL query via the existing Executor and returns the

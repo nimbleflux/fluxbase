@@ -68,6 +68,24 @@ type ColumnInfo struct {
 	Description  string  `json:"description,omitempty"`
 }
 
+// BuildAgentSchemaDescription returns the schema description a supervisor
+// specialist starts from: the MCP resource path when the chatbot reads its
+// schema from MCP (@fluxbase:use-mcp-schema) and an auth context is
+// available, else direct introspection. A failed MCP fetch falls back to
+// direct introspection rather than leaving the specialist without a schema.
+func (s *SchemaBuilder) BuildAgentSchemaDescription(ctx context.Context, chatbot *Chatbot, authCtx *mcp.AuthContext) (string, error) {
+	if chatbot != nil && chatbot.UseMCPSchema && authCtx != nil && s.mcpResources != nil {
+		desc, err := s.BuildSchemaDescriptionFromMCP(ctx, chatbot.AllowedSchemas, chatbot.AllowedTables, authCtx)
+		if err == nil {
+			return desc, nil
+		}
+		log.Warn().Err(err).
+			Str("chatbot", chatbot.Name).
+			Msg("MCP schema fetch failed; falling back to direct introspection")
+	}
+	return s.BuildSchemaDescription(ctx, chatbot.AllowedSchemas, chatbot.AllowedTables)
+}
+
 // BuildSchemaDescription builds a text description of the allowed tables
 // This is what gets included in the LLM's system prompt
 func (s *SchemaBuilder) BuildSchemaDescription(ctx context.Context, allowedSchemas, allowedTables []string) (string, error) {
