@@ -78,7 +78,11 @@ func setDefaults() {
 	viper.SetDefault("auth.bcrypt_cost", 10)
 	viper.SetDefault("auth.signup_enabled", true) // Default to enabled to allow user registration
 	viper.SetDefault("auth.magic_link_enabled", true)
+	// Registered so FLUXBASE_AUTH_ANONYMOUS_SIGNIN_ENABLED is picked up.
+	viper.SetDefault("auth.anonymous_signin_enabled", true)
 	viper.SetDefault("auth.totp_issuer", "Fluxbase") // Default issuer name for 2FA TOTP (shown in authenticator apps)
+	// Registered empty so FLUXBASE_AUTH_ALLOWED_REDIRECT_ORIGINS is picked up
+	viper.SetDefault("auth.allowed_redirect_origins", []string{})
 
 	// Security defaults
 	viper.SetDefault("security.enable_global_rate_limit", true)    // Enabled by default for security (can be disabled if needed)
@@ -317,7 +321,9 @@ func setDefaults() {
 	viper.SetDefault("ai.query_timeout", "30s")          // 30 second query timeout
 	viper.SetDefault("ai.max_rows_per_query", 1000)      // Max 1000 rows per query
 	viper.SetDefault("ai.conversation_cache_ttl", "30m") // 30 minute cache TTL
-	viper.SetDefault("ai.max_conversation_turns", 50)    // Max 50 turns per conversation
+	viper.SetDefault("ai.chat_max_message_size", DefaultAIChatMaxMessageSize)
+	viper.SetDefault("ai.chat_ping_interval", DefaultAIChatPingInterval)
+	viper.SetDefault("ai.max_conversation_turns", 50) // Max 50 turns per conversation
 	viper.SetDefault("ai.sync_allowed_ip_ranges", []string{
 		"172.16.0.0/12",  // Docker default bridge networks
 		"10.0.0.0/8",     // Private networks (AWS VPC, etc.)

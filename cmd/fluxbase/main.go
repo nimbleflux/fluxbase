@@ -43,6 +43,13 @@ var (
 )
 
 func main() {
+	// "healthcheck" is a subcommand, handled before flag parsing: it must run
+	// without configuration, database or secrets so it can be a container
+	// HEALTHCHECK in images that ship no shell or wget (the distroless lite image).
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		os.Exit(runHealthcheck(os.Args[2:]))
+	}
+
 	flag.Parse()
 
 	// Show version and exit
@@ -108,17 +115,24 @@ func main() {
 	// Initialize image transformation library (vips) if enabled
 	var cleanupVips func()
 	if cfg.Storage.Transforms.Enabled {
-		log.Info().Msg("Initializing image transformation library (libvips)...")
-		storage.InitVips()
-		cleanupVips = func() {
-			log.Debug().Msg("Shutting down image transformation library...")
-			storage.ShutdownVips()
+		if !storage.VipsAvailable() {
+			// Config asks for transforms but this build has no libvips (lite
+			// image / build without the vips tag): say so instead of
+			// claiming the feature is on. Requests are served untransformed.
+			log.Warn().Msg("Image transformations are enabled in configuration but this build has no libvips; images will be served untransformed")
+		} else {
+			log.Info().Msg("Initializing image transformation library (libvips)...")
+			storage.InitVips()
+			cleanupVips = func() {
+				log.Debug().Msg("Shutting down image transformation library...")
+				storage.ShutdownVips()
+			}
+			log.Info().
+				Int("max_width", cfg.Storage.Transforms.MaxWidth).
+				Int("max_height", cfg.Storage.Transforms.MaxHeight).
+				Int("default_quality", cfg.Storage.Transforms.DefaultQuality).
+				Msg("Image transformations enabled")
 		}
-		log.Info().
-			Int("max_width", cfg.Storage.Transforms.MaxWidth).
-			Int("max_height", cfg.Storage.Transforms.MaxHeight).
-			Int("default_quality", cfg.Storage.Transforms.DefaultQuality).
-			Msg("Image transformations enabled")
 	}
 
 	// If validate flag is set, exit after validation

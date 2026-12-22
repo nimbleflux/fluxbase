@@ -3,6 +3,7 @@ package ai
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -111,6 +112,16 @@ type Chatbot struct {
 	// cache for single-turn questions (parsed from
 	// @fluxbase:response-cache, default false).
 	ResponseCacheEnabled bool `json:"response_cache_enabled,omitempty"`
+	// StreamEnabled lets a specialist stream its final answer to the client
+	// as it is generated, instead of the turn arriving as one block (parsed
+	// from @fluxbase:stream, default true). Investigative turns still wait:
+	// their answer is verified before the client sees it.
+	StreamEnabled bool `json:"stream_enabled,omitempty"`
+	// ConfirmActions asks the user before the action agent executes a
+	// write: every execution-category MCP tool call waits for a confirm
+	// message on the chat socket (parsed from @fluxbase:confirm-actions,
+	// default false). Read-only tools run without asking.
+	ConfirmActions bool `json:"confirm_actions,omitempty"`
 	// WebSearchDomains optionally restricts the Web Agent to results from
 	// these domains only. Empty = no restriction.
 	WebSearchDomains []string `json:"web_search_domains,omitempty"`
@@ -210,6 +221,12 @@ type ChatbotConfig struct {
 	// ResponseCache enables the semantic response cache for single-turn
 	// questions (parsed from @fluxbase:response-cache, default false).
 	ResponseCache bool
+	// Stream is the @fluxbase:stream opt-out for the final answer. Default
+	// true; a chatbot that pins false gets whole answers as before.
+	Stream bool
+	// ConfirmActions is the @fluxbase:confirm-actions opt-in. Default
+	// false: actions execute directly, as they always have.
+	ConfirmActions bool
 
 	// Metadata
 	Version int
@@ -239,6 +256,7 @@ func DefaultChatbotConfig() ChatbotConfig {
 		ReasoningMode:          "supervisor", // Default: multi-agent supervisor pipeline. Pin "react" for the legacy ReAct loop.
 		MaxToolIterations:      5,
 		ShowReasoning:          false,
+		Stream:                 true,
 		Version:                1,
 	}
 }
@@ -271,6 +289,10 @@ var (
 
 	// @fluxbase:conversation-ttl 24h
 	conversationTTLPattern = regexp.MustCompile(`@fluxbase:conversation-ttl\s+([^\n*]+)`)
+
+	// A count followed by a day or week unit: "30 days", "2 weeks", "7d".
+	// Go durations have no day unit, which is why these get their own form.
+	conversationTTLUnits = regexp.MustCompile(`^(\d+(?:\.\d+)?)\s*(d|w|days?|weeks?)$`)
 
 	// @fluxbase:max-turns 50
 	maxTurnsPattern = regexp.MustCompile(`@fluxbase:max-turns\s+(\d+)`)
@@ -367,6 +389,12 @@ var (
 	// @fluxbase:show-reasoning true
 	showReasoningPattern = regexp.MustCompile(`@fluxbase:show-reasoning\s+(true|false)`)
 
+	// @fluxbase:stream false
+	streamPattern = regexp.MustCompile(`@fluxbase:stream\s+(true|false)`)
+
+	// @fluxbase:confirm-actions true
+	confirmActionsPattern = regexp.MustCompile(`@fluxbase:confirm-actions\s+(true|false)`)
+
 	// @fluxbase:supervisor-domain-prompt false
 	// Opt-out from delivering the chatbot's own prompt to the specialist
 	// agents in supervisor mode. Delivered by default.
@@ -394,6 +422,45 @@ var (
 	// relies on its general heuristics only.
 	supervisorWebTriggersPattern = regexp.MustCompile(`@fluxbase:supervisor-web-triggers\s+(.+)`)
 )
+
+// parseConversationTTL reads an @fluxbase:conversation-ttl value. A bare
+// number is hours, which is how the annotation is documented; a Go duration
+// (24h, 90m, 1h30m) or a count of days or weeks (30 days, 2 weeks, 7d) is
+// accepted as written. A duration has to be positive.
+func parseConversationTTL(value string) (time.Duration, error) {
+	v := strings.ToLower(strings.TrimSpace(value))
+	if v == "" {
+		return 0, fmt.Errorf("no value given")
+	}
+
+	if hours, err := strconv.ParseFloat(v, 64); err == nil {
+		return positiveDuration(hours * float64(time.Hour))
+	}
+
+	if m := conversationTTLUnits.FindStringSubmatch(v); m != nil {
+		n, err := strconv.ParseFloat(m[1], 64)
+		if err != nil {
+			return 0, err
+		}
+		if m[2] == "d" || m[2] == "day" || m[2] == "days" {
+			return positiveDuration(n * float64(24*time.Hour))
+		}
+		return positiveDuration(n * float64(7*24*time.Hour))
+	}
+
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return 0, err
+	}
+	return positiveDuration(float64(d))
+}
+
+func positiveDuration(d float64) (time.Duration, error) {
+	if math.IsNaN(d) || math.IsInf(d, 0) || d <= 0 || d > float64(math.MaxInt64) {
+		return 0, fmt.Errorf("must be a positive duration, got %g", d)
+	}
+	return time.Duration(d), nil
+}
 
 // ParseChatbotConfig parses chatbot configuration from TypeScript source code
 func ParseChatbotConfig(code string) ChatbotConfig {
@@ -447,7 +514,15 @@ func ParseChatbotConfig(code string) ChatbotConfig {
 
 	// Parse conversation TTL
 	if matches := conversationTTLPattern.FindStringSubmatch(code); len(matches) > 1 {
-		if d, err := time.ParseDuration(strings.TrimSpace(matches[1])); err == nil {
+		d, err := parseConversationTTL(matches[1])
+		if err != nil {
+			// Say so instead of keeping the default quietly: the author asked
+			// for a retention period and would otherwise never learn that the
+			// chatbot runs with another one.
+			log.Warn().Err(err).
+				Str("value", strings.TrimSpace(matches[1])).
+				Msg("conversation-ttl could not be parsed; keeping the default")
+		} else {
 			config.ConversationTTL = d
 		}
 	}
@@ -672,6 +747,16 @@ func ParseChatbotConfig(code string) ChatbotConfig {
 	// Parse show reasoning flag
 	if matches := showReasoningPattern.FindStringSubmatch(code); len(matches) > 1 {
 		config.ShowReasoning = matches[1] == "true"
+	}
+
+	// Parse stream opt-out
+	if matches := streamPattern.FindStringSubmatch(code); len(matches) > 1 {
+		config.Stream = matches[1] == "true"
+	}
+
+	// Parse the confirmation opt-in
+	if matches := confirmActionsPattern.FindStringSubmatch(code); len(matches) > 1 {
+		config.ConfirmActions = matches[1] == "true"
 	}
 
 	// Parse web-search enable/disable.
@@ -974,6 +1059,8 @@ func (c *Chatbot) ApplyConfig(config ChatbotConfig) {
 	c.ReasoningMode = config.ReasoningMode
 	c.MaxToolIterations = config.MaxToolIterations
 	c.ShowReasoning = config.ShowReasoning
+	c.StreamEnabled = config.Stream
+	c.ConfirmActions = config.ConfirmActions
 	c.PageProfiles = config.PageProfiles
 	c.SupervisorAgentModels = config.SupervisorAgentModels
 	c.WebSearchEnabled = config.WebSearchEnabled

@@ -390,6 +390,25 @@ func TestAuthConfig_Validate(t *testing.T) {
 			modify:  func(c *AuthConfig) { c.BcryptCost = 31 },
 			wantErr: false,
 		},
+		{
+			name: "allowed redirect origins",
+			modify: func(c *AuthConfig) {
+				c.AllowedRedirectOrigins = []string{"https://app.example.com:8443", "http://localhost:3000", "*", "  "}
+			},
+			wantErr: false,
+		},
+		{
+			name:    "allowed redirect origin with a path",
+			modify:  func(c *AuthConfig) { c.AllowedRedirectOrigins = []string{"https://app.example.com/reset"} },
+			wantErr: true,
+			errMsg:  `allowed_redirect_origins[0]: must be "*" or an absolute origin`,
+		},
+		{
+			name:    "allowed redirect origin without a scheme",
+			modify:  func(c *AuthConfig) { c.AllowedRedirectOrigins = []string{"app.example.com"} },
+			wantErr: true,
+			errMsg:  `allowed_redirect_origins[0]: must be "*" or an absolute origin`,
+		},
 	}
 
 	for _, tt := range tests {
@@ -2356,4 +2375,56 @@ func TestConfig_GetPublicBaseURL(t *testing.T) {
 			assert.Equal(t, tt.expected, result)
 		})
 	}
+}
+
+// FLUXBASE_AUTH_ALLOWED_REDIRECT_ORIGINS only takes effect when the key has a
+// registered default: viper applies environment variables to keys it knows.
+func TestLoad_AuthAllowedRedirectOriginsFromEnv(t *testing.T) {
+	t.Setenv("FLUXBASE_AUTH_JWT_SECRET", "GJqclQcUNUUL8OFtyHPFrMlCkcGJZ+0cJ+sp_xrPjlc82RosltsS+6vZcXxtVCaeJPoKoDxMbnQ5LJXUx48+VqhDEgObZUH3Hru_vkU+rqT0LHEHDj_v8QfuSIEaojF2")
+	t.Setenv("FLUXBASE_ENCRYPTION_KEY", "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk")
+	t.Setenv("FLUXBASE_AUTH_ALLOWED_REDIRECT_ORIGINS", "https://a.example.com, https://b.example.com:8443")
+
+	cfg, err := Load()
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"https://a.example.com", " https://b.example.com:8443"}, cfg.Auth.AllowedRedirectOrigins)
+	require.NoError(t, cfg.Auth.Validate())
+}
+
+func TestAIConfig_GetChatMaxMessageSize(t *testing.T) {
+	defaultSize := int64(DefaultAIChatMaxMessageSize)
+	assert.Equal(t, defaultSize, (*AIConfig)(nil).GetChatMaxMessageSize())
+	assert.Equal(t, defaultSize, (&AIConfig{}).GetChatMaxMessageSize())
+	assert.Equal(t, int64(4096), (&AIConfig{ChatMaxMessageSize: 4096}).GetChatMaxMessageSize())
+	// A negative value never lifts the cap, and is also a configuration error.
+	assert.Equal(t, defaultSize, (&AIConfig{ChatMaxMessageSize: -1}).GetChatMaxMessageSize())
+
+	cfg := AIConfig{
+		ChatbotsDir: "./chatbots", DefaultMaxTokens: 4096, QueryTimeout: 30 * time.Second,
+		MaxRowsPerQuery: 1000, ConversationCacheTTL: 30 * time.Minute, MaxConversationTurns: 50,
+		ChatMaxMessageSize: -1,
+	}
+	assert.ErrorContains(t, cfg.Validate(), "chat_max_message_size must not be negative")
+}
+
+// FLUXBASE_AI_CHAT_PING_INTERVAL only takes effect when the key has a
+// registered default (see TestLoad_AuthAllowedRedirectOriginsFromEnv).
+func TestAIConfig_ChatPingInterval(t *testing.T) {
+	// Unset takes the default; a configured 0 turns the keepalive off.
+	assert.Equal(t, time.Duration(0), (*AIConfig)(nil).GetChatPingInterval())
+	assert.Equal(t, time.Duration(0), (&AIConfig{}).GetChatPingInterval())
+	assert.Equal(t, 45*time.Second, (&AIConfig{ChatPingInterval: 45 * time.Second}).GetChatPingInterval())
+	assert.Error(t, (&AIConfig{ChatPingInterval: -time.Second}).Validate(), "a negative interval is a configuration error")
+
+	t.Setenv("FLUXBASE_AUTH_JWT_SECRET", "GJqclQcUNUUL8OFtyHPFrMlCkcGJZ+0cJ+sp_xrPjlc82RosltsS+6vZcXxtVCaeJPoKoDxMbnQ5LJXUx48+VqhDEgObZUH3Hru_vkU+rqT0LHEHDj_v8QfuSIEaojF2")
+	t.Setenv("FLUXBASE_ENCRYPTION_KEY", "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk")
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	assert.Equal(t, DefaultAIChatPingInterval, cfg.AI.GetChatPingInterval(), "unset takes the default")
+
+	t.Setenv("FLUXBASE_AI_CHAT_PING_INTERVAL", "0s")
+	cfg, err = Load()
+	require.NoError(t, err)
+	assert.Equal(t, time.Duration(0), cfg.AI.GetChatPingInterval(), "a configured 0 disables the keepalive")
 }

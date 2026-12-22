@@ -13,10 +13,15 @@ import (
 	"github.com/nimbleflux/fluxbase/test"
 )
 
+// createTestFunction and invokeFunction both scope the request to the default
+// tenant, as the production tenant middleware does for every request: the
+// runtime mints a tenant-scoped SDK token for each execution, and a function
+// is looked up in the caller's tenant.
 func createTestFunction(t *testing.T, tc *test.TestContext, adminToken, functionName, code string) {
 	t.Helper()
 	resp := tc.NewRequest("POST", "/api/v1/functions").
 		WithAuth(adminToken).
+		WithDefaultTenant().
 		WithJSON(map[string]interface{}{
 			"name":    functionName,
 			"code":    code,
@@ -31,6 +36,7 @@ func invokeFunction(t *testing.T, tc *test.TestContext, adminToken, functionName
 	t.Helper()
 	resp := tc.NewRequest("POST", fmt.Sprintf("/api/v1/functions/%s/invoke", functionName)).
 		WithAuth(adminToken).
+		WithDefaultTenant().
 		WithJSON(map[string]interface{}{"test": "data"}).
 		Send()
 	require.Equal(t, fiber.StatusOK, resp.Status(), "Failed to invoke function %s: %s", functionName, string(resp.Body()))
@@ -39,6 +45,21 @@ func invokeFunction(t *testing.T, tc *test.TestContext, adminToken, functionName
 	err := json.Unmarshal(resp.Body(), &result)
 	require.NoError(t, err)
 	return result
+}
+
+// waitForExecutions polls the executions endpoint until the async invocation
+// produced at least one record, instead of a fixed sleep. Returns whatever is
+// there at the deadline; the caller's assertions report an empty list.
+func waitForExecutions(t *testing.T, tc *test.TestContext, adminToken, functionName string) []interface{} {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		executions := getExecutions(t, tc, adminToken, functionName)
+		if len(executions) > 0 || time.Now().After(deadline) {
+			return executions
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 func getExecutions(t *testing.T, tc *test.TestContext, adminToken, functionName string) []interface{} {
@@ -102,9 +123,7 @@ func TestFunctionExecutionStatus(t *testing.T) {
 
 	invokeFunction(t, tc, adminToken, functionName)
 
-	time.Sleep(500 * time.Millisecond)
-
-	executions := getExecutions(t, tc, adminToken, functionName)
+	executions := waitForExecutions(t, tc, adminToken, functionName)
 	require.NotEmpty(t, executions, "Expected at least one execution record")
 
 	exec := executions[0].(map[string]interface{})
@@ -139,9 +158,7 @@ func TestFunctionExecutionLogs(t *testing.T) {
 
 	invokeFunction(t, tc, adminToken, functionName)
 
-	time.Sleep(500 * time.Millisecond)
-
-	executions := getExecutions(t, tc, adminToken, functionName)
+	executions := waitForExecutions(t, tc, adminToken, functionName)
 	require.NotEmpty(t, executions, "Expected at least one execution record")
 
 	exec := executions[0].(map[string]interface{})
@@ -186,9 +203,7 @@ func TestFunctionExecutionFailure(t *testing.T) {
 		Send()
 	require.Equal(t, fiber.StatusInternalServerError, resp.Status(), "Expected 500 for failing function: %s", string(resp.Body()))
 
-	time.Sleep(500 * time.Millisecond)
-
-	executions := getExecutions(t, tc, adminToken, functionName)
+	executions := waitForExecutions(t, tc, adminToken, functionName)
 	require.NotEmpty(t, executions, "Expected at least one execution record")
 
 	exec := executions[0].(map[string]interface{})
@@ -225,9 +240,7 @@ func TestFunctionExecution_Non2xxStatusIsError(t *testing.T) {
 		Send()
 	require.Equal(t, fiber.StatusNotFound, resp.Status())
 
-	time.Sleep(500 * time.Millisecond)
-
-	executions := getExecutions(t, tc, adminToken, functionName)
+	executions := waitForExecutions(t, tc, adminToken, functionName)
 	require.NotEmpty(t, executions, "Expected at least one execution record")
 
 	exec := executions[0].(map[string]interface{})
@@ -260,19 +273,7 @@ func TestFunctionExecutionTenantIsolation(t *testing.T) {
 
 	invokeFunction(t, tc, adminToken, functionName)
 
-	time.Sleep(500 * time.Millisecond)
-
-	resp := tc.NewRequest("GET", fmt.Sprintf("/api/v1/admin/functions/executions?function_name=%s&limit=10", functionName)).
-		WithAuth(adminToken).
-		WithDefaultTenant().
-		Send()
-	require.Equal(t, fiber.StatusOK, resp.Status())
-
-	var tenantResult map[string]interface{}
-	err := json.Unmarshal(resp.Body(), &tenantResult)
-	require.NoError(t, err)
-
-	executions := tenantResult["executions"].([]interface{})
+	executions := waitForExecutions(t, tc, adminToken, functionName)
 	require.NotEmpty(t, executions, "Default tenant should see its executions")
 
 	exec := executions[0].(map[string]interface{})
@@ -287,7 +288,7 @@ func TestFunctionExecutionTenantIsolation(t *testing.T) {
 	require.Equal(t, fiber.StatusOK, resp2.Status())
 
 	var noTenantResult map[string]interface{}
-	err = json.Unmarshal(resp2.Body(), &noTenantResult)
+	err := json.Unmarshal(resp2.Body(), &noTenantResult)
 	require.NoError(t, err)
 
 	noTenantCount := noTenantResult["count"]

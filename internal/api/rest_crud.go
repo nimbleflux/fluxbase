@@ -181,11 +181,14 @@ func (h *RESTHandler) makePostHandler(table database.TableInfo) fiber.Handler {
 			return SendForbidden(c, "Cannot write to tables without tenant_id column when tenant context is active", ErrCodeAccessDenied)
 		}
 
-		// Check for upsert preferences
+		// Check for upsert preferences. PostgREST semantics: a merge-duplicates
+		// upsert sets every non-conflict column to NULL for fields the payload
+		// omits; `Prefer: missing=default` keeps the existing values instead
+		// (what Supabase's defaultToNull:false requests).
 		preferHeader := c.Get("Prefer", "")
 		isUpsert := strings.Contains(preferHeader, "resolution=merge-duplicates") || strings.Contains(preferHeader, "resolution=ignore-duplicates")
 		ignoreDuplicates := strings.Contains(preferHeader, "resolution=ignore-duplicates")
-		defaultToNull := strings.Contains(preferHeader, "missing=default")
+		keepMissingValues := strings.Contains(preferHeader, "missing=default")
 
 		// Get custom conflict target from query parameter
 		onConflict := c.Query("on_conflict", "")
@@ -194,7 +197,7 @@ func (h *RESTHandler) makePostHandler(table database.TableInfo) fiber.Handler {
 		var dataArray []map[string]interface{}
 		if err := c.Bind().Body(&dataArray); err == nil && len(dataArray) > 0 {
 			// Batch insert
-			return h.batchInsert(ctx, c, table, dataArray, isUpsert, ignoreDuplicates, defaultToNull, onConflict)
+			return h.batchInsert(ctx, c, table, dataArray, isUpsert, ignoreDuplicates, keepMissingValues, onConflict)
 		}
 
 		// Otherwise parse as single object
@@ -283,15 +286,10 @@ func (h *RESTHandler) makePostHandler(table database.TableInfo) fiber.Handler {
 					conflictTarget,
 				)
 			} else {
-				// Build UPDATE SET clause (all columns except conflict target)
-				updateClauses := make([]string, 0)
-				for i, col := range columns {
-					// Skip columns that are part of the conflict target (use unquoted name for comparison)
-					if !h.isInConflictTarget(columnNames[i], conflictTargetColumns) {
-						// col is already quoted
-						updateClauses = append(updateClauses, fmt.Sprintf("%s = EXCLUDED.%s", col, col))
-					}
-				}
+				// UPDATE SET: every column outside the conflict target (missing
+				// ones to NULL), or only the provided ones with missing=default.
+				// See upsertSetClauses.
+				updateClauses := upsertSetClauses(table, columnNames, conflictTargetColumns, keepMissingValues)
 
 				if len(updateClauses) > 0 {
 					query += fmt.Sprintf(

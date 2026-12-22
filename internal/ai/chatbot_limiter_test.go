@@ -50,3 +50,34 @@ func TestChatbotLimiter_GetDailyUsage(t *testing.T) {
 		assert.WithinDuration(t, expectedReset, usage.ResetsAt, time.Second)
 	})
 }
+
+// TestChatbotLimiter_WithinDoesNotCount covers the peeking checks. They gate
+// an earlier step of a request (start_chat) while the request itself is
+// counted once, by the message.
+func TestChatbotLimiter_WithinDoesNotCount(t *testing.T) {
+	cl := &ChatbotLimiter{rateLimits: map[string]*rateLimitEntry{}, dailyUsage: map[string]*dailyUsageEntry{}}
+
+	for i := 0; i < 5; i++ {
+		assert.True(t, cl.WithinRateLimit("bot", "user", 2), "looking never consumes the per-minute allowance")
+		assert.True(t, cl.WithinDailyRequestLimit("bot", "user", 2), "looking never consumes the daily allowance")
+	}
+
+	assert.True(t, cl.CheckRateLimit("bot", "user", 2))
+	assert.True(t, cl.WithinRateLimit("bot", "user", 2), "one of two used: another would pass")
+	assert.False(t, cl.WithinRateLimit("bot", "user", 1), "one of one used: another would not pass")
+
+	assert.True(t, cl.CheckDailyRequestLimit("bot", "user", 2))
+	assert.True(t, cl.WithinDailyRequestLimit("bot", "user", 2))
+	assert.False(t, cl.WithinDailyRequestLimit("bot", "user", 1))
+
+	// Counting the second request closes both doors.
+	assert.True(t, cl.CheckRateLimit("bot", "user", 2))
+	assert.True(t, cl.CheckDailyRequestLimit("bot", "user", 2))
+	assert.False(t, cl.WithinRateLimit("bot", "user", 2))
+	assert.False(t, cl.WithinDailyRequestLimit("bot", "user", 2))
+	assert.False(t, cl.CheckDailyRequestLimit("bot", "user", 2))
+
+	// No limit configured: always within.
+	assert.True(t, cl.WithinRateLimit("bot", "user", 0))
+	assert.True(t, cl.WithinDailyRequestLimit("bot", "user", 0))
+}

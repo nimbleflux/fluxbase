@@ -21,6 +21,11 @@ type Store interface {
 	// Returns the new count after incrementing.
 	Increment(ctx context.Context, key string, expiration time.Duration) (int64, error)
 
+	// Add atomically adds delta to the counter for a key, creating it (at
+	// delta) with the given expiration when it does not exist or is
+	// expired. Returns the new count.
+	Add(ctx context.Context, key string, delta int64, expiration time.Duration) (int64, error)
+
 	// Reset resets the counter for a key.
 	Reset(ctx context.Context, key string) error
 

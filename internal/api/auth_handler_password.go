@@ -49,6 +49,12 @@ func (h *AuthHandler) RequestPasswordReset(c fiber.Ctx) error {
 		if errors.Is(err, auth.ErrInvalidRedirectURL) {
 			return SendBadRequest(c, "Invalid redirect_to URL. Must be a valid HTTP or HTTPS URL.", "INVALID_REDIRECT_URL")
 		}
+		// The link carries the reset token, so it may only lead to an origin the
+		// operator allowed: the public base URL, a cors.allowed_origins entry,
+		// or one listed in auth.allowed_redirect_origins.
+		if errors.Is(err, auth.ErrRedirectURLNotAllowed) {
+			return SendBadRequest(c, "redirect_to origin is not allowed. Use the public base URL or an origin listed in cors.allowed_origins or auth.allowed_redirect_origins.", "REDIRECT_URL_NOT_ALLOWED")
+		}
 		// Check for rate limiting - user requested reset too soon
 		if errors.Is(err, auth.ErrPasswordResetTooSoon) {
 			return SendErrorWithCode(c, 429, "Password reset requested too recently. Please wait 60 seconds before trying again.", ErrCodeRateLimited)

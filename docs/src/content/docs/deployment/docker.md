@@ -19,33 +19,68 @@ Fluxbase provides official Docker images with:
 
 ## Image Variants
 
-Fluxbase ships two image variants from a single Dockerfile. The **full** image
-is the default (the unsuffixed tag); **lite** is opt-in via a `-lite` tag suffix.
+Fluxbase ships **one** image. It is built on a distroless base — no shell and
+no package manager inside the container — and carries the full capability set:
+OCR (Tesseract), image transformations (libvips), the Deno runtime for edge
+functions and jobs, and `pgschema` for declarative schemas.
 
-| Variant | Tag example | Base | Includes |
-| --- | --- | --- | --- |
-| **full** (default) | `:2026.8.7`, `:latest` | `debian:bookworm-slim` | Tesseract OCR, ffmpeg, libvips image transforms |
-| **lite** | `:2026.8.7-lite`, `:latest-lite` | distroless (`base-debian12`) | None of the above (~80–120MB) |
+| Tag example | Base | Includes | Download | On disk |
+| --- | --- | --- | --- | --- |
+| `:2026.12.4`, `:latest` | distroless (`base-debian12`) | OCR (Tesseract); image transformations (libvips); Deno; `pgschema` | ~155 MiB | ~426 MB |
 
-### Which should I use?
+Sizes are for the `linux/amd64` image: "download" is the compressed size
+pulled from the registry and "on disk" is the unpacked image. The image does
+not include ffmpeg, wget, unzip, `curl` or a shell — user code cannot start
+subprocesses at all, so media work is done in JavaScript (see
+[Jobs: image processing](/guides/jobs/#image-processing)).
 
-- **full** — the safe default. Use this if you rely on any of: scanned/image
-  PDF ingestion in AI knowledge bases (OCR), edge functions or jobs that
-  transcode video (ffmpeg), or storage image transformations (resize/reformat
-  via libvips).
-- **lite** — the smaller footprint. Best when you don't need OCR, ffmpeg, or
-  image transforms. Missing capabilities self-disable at runtime: the service
-  starts normally, logs a warning, and the relevant endpoints report
-  unavailable (e.g. the knowledge-base capabilities endpoint returns
-  `ocr_available: false`).
+:::note[Removed variants]
+The former `-lite` tag (distroless without media libraries) is gone: the
+single image is already distroless, and the full capability set costs ~60 MiB
+of download. If you pinned `-lite`, move to the unsuffixed tag. `-lite`
+images published up to and including `2026.12.3` could not start the Deno
+runtime at all (every function invocation failed with `exit status 127`
+behind a green `/health`).
+:::
 
 ```bash
-# Default (full)
 docker pull ghcr.io/nimbleflux/fluxbase:latest
-
-# Lite
-docker pull ghcr.io/nimbleflux/fluxbase:latest-lite
 ```
+
+### Health checks
+
+The image is distroless: there is no shell and no `curl` inside the container.
+Its built-in health check needs neither:
+
+```bash
+fluxbase-server healthcheck   # GETs /livez over loopback; exit code 0 when healthy
+```
+
+It takes the port from `FLUXBASE_SERVER_ADDRESS` and accepts `-url` and
+`-timeout`. Use it for Compose health checks (exec form — a `CMD-SHELL` check
+would need a shell):
+
+```yaml
+healthcheck:
+  test: ["CMD", "fluxbase-server", "healthcheck"]
+```
+
+Kubernetes liveness and readiness probes should be HTTP GETs against `/livez`
+and `/health`.
+
+### Building without OCR or image transforms
+
+OCR and libvips account for about a third of the image. If you build from
+source and need neither, they are independent build arguments:
+
+```bash
+docker build --build-arg WITH_OCR=false --build-arg WITH_VIPS=false -t fluxbase .
+```
+
+The two features then self-disable at runtime: the service starts normally,
+logs a warning, `GET /api/v1/storage/config/transforms` reports
+`"enabled": false`, and image-based PDFs are rejected with a clear message
+instead of being indexed empty.
 
 ## Quick Start
 
@@ -269,7 +304,10 @@ services:
       - fluxbase-network
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
+      # The server probes its own liveness endpoint (/livez, no database access).
+      # The image ships no shell, curl or wget, so the server's own subcommand
+      # is the only probe that runs inside it.
+      test: ["CMD", "fluxbase-server", "healthcheck"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -629,8 +667,10 @@ sudo netstat -tlnp | grep 8080
 # Test database connectivity
 docker exec -it fluxbase-postgres psql -U postgres -d fluxbase
 
-# Check connection from Fluxbase container
-docker exec -it fluxbase curl postgres:5432
+# The Fluxbase image is distroless (no shell, no curl). Database
+# connectivity from the app is what GET /health reports: status "ok" means
+# the server's database ping succeeded, "degraded" (HTTP 503) means it failed.
+curl -s http://localhost:8080/health
 
 # Verify network
 docker network inspect fluxbase-network
@@ -673,6 +713,25 @@ deploy:
 ---
 
 ## Upgrading
+
+### Check before you upgrade
+
+- **The image is now distroless and single-variant.** There is no shell, no
+  `curl` and no package manager inside the container, and the `-lite` tag is
+  gone. Health checks must use the built-in probe (`test: ["CMD",
+  "fluxbase-server", "healthcheck"]` in Compose — exec form, no shell — or
+  httpGet probes in Kubernetes); anything that ran commands inside the
+  container (`docker exec <ctr> curl/sh`, package installs) moves to the HTTP
+  API or the host. If you pinned `-lite`, switch to the unsuffixed tag; the
+  unsuffixed image is ~426 MB on disk (~155 MiB download), smaller than both
+  previous variants.
+- **Password-reset links** (`redirect_to`): a request to `POST /api/v1/auth/password/reset` that
+  passes a `redirect_to` is now refused with `400 REDIRECT_URL_NOT_ALLOWED` unless its origin is
+  the public base URL, an entry of `cors.allowed_origins`, or one of `auth.allowed_redirect_origins`.
+  Earlier versions mailed the reset token to any absolute URL. If your front end passes
+  `redirect_to`, make sure the origin it is served from is in one of those lists — a front end that
+  is already allowed by CORS needs no change. See
+  [Password Reset](/guides/authentication#password-reset).
 
 ### Rolling Update
 

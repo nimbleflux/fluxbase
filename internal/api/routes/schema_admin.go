@@ -111,6 +111,7 @@ func BuildSchemaAdminRoutes(deps *SchemaAdminDeps) *RouteGroup {
 			// SQL & Schema Export (uses default roles)
 			{Method: "POST", Path: "/sql/execute", Handler: deps.ExecuteSQL, Summary: "Execute SQL"},
 			{Method: "GET", Path: "/schema/export/typescript", Handler: deps.ExportTypeScript, Summary: "Export TypeScript types"},
+			{Method: "POST", Path: "/schema/export/typescript", Handler: deps.ExportTypeScript, Summary: "Export TypeScript types (format: types|full|supabase)"},
 			{Method: "POST", Path: "/schema/refresh", Handler: deps.RefreshSchema, Summary: "Refresh schema cache"},
 
 			// Schema Graph & Relationships (uses default roles)

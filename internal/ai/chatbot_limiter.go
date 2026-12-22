@@ -56,6 +56,21 @@ func (cl *ChatbotLimiter) CheckRateLimit(chatbotID, userID string, limit int) bo
 	return true
 }
 
+// WithinRateLimit reports whether one more request would pass the
+// per-minute limit right now. Unlike CheckRateLimit it counts nothing: for
+// a check that only gates an earlier step (starting a chat) while the
+// request itself is counted later (the message).
+func (cl *ChatbotLimiter) WithinRateLimit(chatbotID, userID string, limit int) bool {
+	if limit <= 0 {
+		return true
+	}
+	cl.mu.Lock()
+	defer cl.mu.Unlock()
+
+	entry, ok := cl.rateLimits[cl.key(chatbotID, userID)]
+	return !ok || time.Since(entry.windowStart) >= time.Minute || entry.count < limit
+}
+
 func (cl *ChatbotLimiter) CheckDailyRequestLimit(chatbotID, userID string, limit int) bool {
 	if limit <= 0 {
 		return true
@@ -70,6 +85,19 @@ func (cl *ChatbotLimiter) CheckDailyRequestLimit(chatbotID, userID string, limit
 	}
 	entry.requestCount++
 	return true
+}
+
+// WithinDailyRequestLimit reports whether one more request would pass the
+// daily limit, without counting it. See WithinRateLimit.
+func (cl *ChatbotLimiter) WithinDailyRequestLimit(chatbotID, userID string, limit int) bool {
+	if limit <= 0 {
+		return true
+	}
+	cl.mu.Lock()
+	defer cl.mu.Unlock()
+
+	entry := cl.getOrCreateDaily(cl.key(chatbotID, userID))
+	return entry.requestCount < limit
 }
 
 func (cl *ChatbotLimiter) CheckDailyTokenBudget(chatbotID, userID string, budget, tokensToAdd int) bool {

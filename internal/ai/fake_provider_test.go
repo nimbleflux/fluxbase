@@ -17,6 +17,13 @@ type fakeProvider struct {
 	calls     int
 	streamFn  func(callback StreamCallback) error
 	chatFn    func(req *ChatRequest) (*ChatResponse, error)
+	// chatWithContext replaces Chat entirely and sees the turn's context,
+	// so a test can block a call until the turn is cancelled.
+	chatWithContext func(ctx context.Context, req *ChatRequest) (*ChatResponse, error)
+	// streamWithContext replaces ChatStream entirely, with the context.
+	streamWithContext func(ctx context.Context, req *ChatRequest, callback StreamCallback) error
+	// requests holds every request in call order, whichever method served it.
+	requests []*ChatRequest
 }
 
 func newFakeProvider(name string) *fakeProvider {
@@ -61,7 +68,8 @@ func (p *fakeProvider) Calls() int {
 func (p *fakeProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatResponse, error) {
 	p.mu.Lock()
 	p.calls++
-	chatFn := p.chatFn
+	p.requests = append(p.requests, req)
+	withContext, chatFn := p.chatWithContext, p.chatFn
 	var nextResp *ChatResponse
 	var nextErr error
 	if len(p.responses) > 0 {
@@ -74,6 +82,9 @@ func (p *fakeProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatRespons
 	}
 	p.mu.Unlock()
 
+	if withContext != nil {
+		return withContext(ctx, req)
+	}
 	if chatFn != nil {
 		return chatFn(req)
 	}
@@ -86,12 +97,90 @@ func (p *fakeProvider) Chat(ctx context.Context, req *ChatRequest) (*ChatRespons
 	return nil, fmt.Errorf("fakeProvider: no queued response")
 }
 
-// ChatStream is unused in supervisor tests — falls back to error.
+// Requests returns every request the provider received, in call order.
+func (p *fakeProvider) Requests() []*ChatRequest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]*ChatRequest(nil), p.requests...)
+}
+
+// ChatStream serves the scripted stream. Without one, it serves the queued
+// Chat response as a single delta — the way a provider's stream carries a
+// short answer — so agents that stream can be tested with the same queue as
+// agents that do not.
 func (p *fakeProvider) ChatStream(ctx context.Context, req *ChatRequest, callback StreamCallback) error {
-	if p.streamFn != nil {
-		return p.streamFn(callback)
+	p.mu.Lock()
+	p.calls++
+	p.requests = append(p.requests, req)
+	streamCtx, streamFn, chatCtx, chatFn := p.streamWithContext, p.streamFn, p.chatWithContext, p.chatFn
+	// The queue is only consumed by the fallback paths below; a scripted
+	// stream serves itself.
+	var nextResp *ChatResponse
+	var nextErr error
+	if streamCtx == nil && streamFn == nil && chatCtx == nil && chatFn == nil {
+		if len(p.responses) > 0 {
+			nextResp = p.responses[0]
+			p.responses = p.responses[1:]
+		}
+		if len(p.errors) > 0 {
+			nextErr = p.errors[0]
+			p.errors = p.errors[1:]
+		}
 	}
-	return fmt.Errorf("fakeProvider: ChatStream not configured")
+	p.mu.Unlock()
+
+	// A scripted stream sees the turn's context and emits its own events.
+	if streamCtx != nil {
+		return streamCtx(ctx, req, callback)
+	}
+	if streamFn != nil {
+		return streamFn(callback)
+	}
+	// Otherwise the scripted Chat hook or queue is replayed as one delta.
+	if chatCtx != nil {
+		resp, err := chatCtx(ctx, req)
+		if err != nil {
+			return err
+		}
+		if resp == nil {
+			return fmt.Errorf("fakeProvider: no response")
+		}
+		return emitWholeResponse(resp, callback)
+	}
+	if chatFn != nil {
+		var err error
+		nextResp, err = chatFn(req)
+		if err != nil {
+			return err
+		}
+		if nextResp == nil {
+			return fmt.Errorf("fakeProvider: no response")
+		}
+		nextErr = nil
+	}
+	if nextErr != nil {
+		return nextErr
+	}
+	if nextResp == nil {
+		return fmt.Errorf("fakeProvider: no queued response")
+	}
+	return emitWholeResponse(nextResp, callback)
+}
+
+// emitWholeResponse replays a whole ChatResponse as one content delta and a
+// done event.
+func emitWholeResponse(resp *ChatResponse, callback StreamCallback) error {
+	if err := callback(StreamEvent{Type: "content", Delta: resp.Choices[0].Message.Content}); err != nil {
+		return err
+	}
+	done := StreamEvent{Type: "done", FinishReason: resp.Choices[0].FinishReason}
+	if done.FinishReason == "" {
+		done.FinishReason = "stop"
+	}
+	if resp.Usage != nil {
+		done.Usage = resp.Usage
+	}
+	return callback(done)
 }
 
 // Compile-time assertion.

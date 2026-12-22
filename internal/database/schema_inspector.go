@@ -69,17 +69,23 @@ func (t *TableInfo) HasColumn(name string) bool {
 }
 
 type ColumnInfo struct {
-	Name         string           `json:"name"`
-	DataType     string           `json:"data_type"`
-	IsNullable   bool             `json:"is_nullable"`
-	DefaultValue *string          `json:"default_value"`
-	IsPrimaryKey bool             `json:"is_primary_key"`
-	IsForeignKey bool             `json:"is_foreign_key"`
-	IsUnique     bool             `json:"is_unique"`
-	MaxLength    *int             `json:"max_length"`
-	Position     int              `json:"position"`
-	Description  string           `json:"description,omitempty"`
-	JSONBSchema  *JSONBSchemaInfo `json:"jsonb_schema,omitempty"`
+	Name         string  `json:"name"`
+	DataType     string  `json:"data_type"`
+	IsNullable   bool    `json:"is_nullable"`
+	DefaultValue *string `json:"default_value"`
+	IsPrimaryKey bool    `json:"is_primary_key"`
+	IsForeignKey bool    `json:"is_foreign_key"`
+	IsUnique     bool    `json:"is_unique"`
+	// IsIdentity is true for identity columns (GENERATED ... AS IDENTITY).
+	// They have no column_default but still get a value when omitted.
+	IsIdentity bool `json:"is_identity,omitempty"`
+	// IsGenerated is true for GENERATED ALWAYS AS (...) STORED columns.
+	// PostgreSQL rejects any value written to them, explicit or NULL.
+	IsGenerated bool             `json:"is_generated,omitempty"`
+	MaxLength   *int             `json:"max_length"`
+	Position    int              `json:"position"`
+	Description string           `json:"description,omitempty"`
+	JSONBSchema *JSONBSchemaInfo `json:"jsonb_schema,omitempty"`
 }
 
 type JSONBSchemaInfo struct {
@@ -250,7 +256,7 @@ func (si *SchemaInspector) getColumns(ctx context.Context, q querier, schema, ta
 		SELECT
 			c.column_name,
 			CASE
-				WHEN c.data_type = 'USER-DEFINED' THEN c.udt_name
+				WHEN c.data_type IN ('USER-DEFINED', 'ARRAY') THEN c.udt_name
 				ELSE c.data_type
 			END as data_type,
 			c.is_nullable,
@@ -258,12 +264,14 @@ func (si *SchemaInspector) getColumns(ctx context.Context, q querier, schema, ta
 			c.character_maximum_length,
 			c.ordinal_position,
 			COALESCE(pg_catalog.col_description(
-				(c.table_schema || '.' || c.table_name)::regclass::oid,
-				c.ordinal_position
-			), '') as column_comment
-		FROM information_schema.columns c
-		WHERE c.table_schema = $1 AND c.table_name = $2
-		ORDER BY c.ordinal_position
+			(c.table_schema || '.' || c.table_name)::regclass::oid,
+			c.ordinal_position
+		), '') as column_comment,
+		COALESCE(c.is_identity = 'YES' OR c.is_generated = 'YES', false) as is_identity,
+		COALESCE(c.is_generated = 'ALWAYS', false) as is_generated
+	FROM information_schema.columns c
+	WHERE c.table_schema = $1 AND c.table_name = $2
+	ORDER BY c.ordinal_position
 	`
 
 	rows, err := q.Query(ctx, query, schema, table)
@@ -287,6 +295,8 @@ func (si *SchemaInspector) getColumns(ctx context.Context, q querier, schema, ta
 			&maxLength,
 			&col.Position,
 			&comment,
+			&col.IsIdentity,
+			&col.IsGenerated,
 		)
 		if err != nil {
 			return nil, err
@@ -603,7 +613,7 @@ func (si *SchemaInspector) batchGetColumns(ctx context.Context, q querier, schem
 			c.table_name,
 			c.column_name,
 			CASE
-				WHEN c.data_type = 'USER-DEFINED' THEN c.udt_name
+				WHEN c.data_type IN ('USER-DEFINED', 'ARRAY') THEN c.udt_name
 				ELSE c.data_type
 			END as data_type,
 			c.is_nullable,
@@ -611,12 +621,14 @@ func (si *SchemaInspector) batchGetColumns(ctx context.Context, q querier, schem
 			c.character_maximum_length,
 			c.ordinal_position,
 			COALESCE(pg_catalog.col_description(
-				(c.table_schema || '.' || c.table_name)::regclass::oid,
-				c.ordinal_position
-			), '') as column_comment
-		FROM information_schema.columns c
-		WHERE c.table_schema = ANY($1)
-		ORDER BY c.table_schema, c.table_name, c.ordinal_position
+			(c.table_schema || '.' || c.table_name)::regclass::oid,
+			c.ordinal_position
+		), '') as column_comment,
+		COALESCE(c.is_identity = 'YES' OR c.is_generated = 'YES', false) as is_identity,
+		COALESCE(c.is_generated = 'ALWAYS', false) as is_generated
+	FROM information_schema.columns c
+	WHERE c.table_schema = ANY($1)
+	ORDER BY c.table_schema, c.table_name, c.ordinal_position
 	`
 
 	rows, err := q.Query(ctx, query, schemas)
@@ -642,6 +654,8 @@ func (si *SchemaInspector) batchGetColumns(ctx context.Context, q querier, schem
 			&maxLength,
 			&col.Position,
 			&comment,
+			&col.IsIdentity,
+			&col.IsGenerated,
 		)
 		if err != nil {
 			return nil, err

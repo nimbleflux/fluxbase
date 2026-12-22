@@ -12,6 +12,7 @@ permissions:
 jobs:
   cleanup:
     name: Delete Old CI Images
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
       - name: Clean up ci-* tagged images

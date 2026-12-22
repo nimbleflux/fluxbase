@@ -114,7 +114,11 @@ export class QueryBuilder<T = unknown>
       preferValues.push("resolution=merge-duplicates");
     }
 
-    if (options?.defaultToNull) {
+    // Supabase parity: `defaultToNull: false` keeps column defaults for
+    // fields the payload omits (PostgREST `missing=default`). The default
+    // (true) NULL-fills missing fields, which is the server's behavior
+    // without this header.
+    if (options?.defaultToNull === false) {
       preferValues.push("missing=default");
     }
 

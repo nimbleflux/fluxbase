@@ -69,7 +69,7 @@ func (a *SQLAgent) Run(ctx context.Context, state *State) error {
 	// Seed with recent conversation history so the agent has context
 	// (last 4 messages keeps tokens bounded).
 	messages := SpecialistSystemMessages(chatbot, systemPrompt, dynamicContext)
-	messages = append(messages, tailMessages(state.ConversationHistory(), 4)...)
+	messages = append(messages, historyWindow(state.ConversationHistory())...)
 	messages = append(messages, Message{Role: RoleUser, Content: userMsg})
 
 	// Internal tool loop. Bounded by MaxToolIterations (default 5).
@@ -94,6 +94,15 @@ func (a *SQLAgent) Run(ctx context.Context, state *State) error {
 		}
 	}
 
+	maxTokens, temperature := resolveGenerationParams(chatbot, provider)
+	// Rules whose keywords match the message shaped this turn whatever the
+	// queries turn out to be; the ones that fire on a query are added in
+	// executeSQL.
+	if len(chatbot.IntentRules) > 0 {
+		validator := NewIntentValidator(chatbot.IntentRules, chatbot.RequiredColumns, chatbot.DefaultTable)
+		state.AppendMatchedRules(validator.GetMatchedRules(userMsg)...)
+	}
+
 	toolCallCount := 0
 	var finalContent string
 
@@ -105,8 +114,8 @@ func (a *SQLAgent) Run(ctx context.Context, state *State) error {
 		req := &ChatRequest{
 			Messages:    messages,
 			Model:       model,
-			MaxTokens:   chatbot.MaxTokens,
-			Temperature: chatbot.Temperature,
+			MaxTokens:   maxTokens,
+			Temperature: temperature,
 			Tools:       tools,
 			Stream:      false,
 		}
@@ -166,7 +175,7 @@ func (a *SQLAgent) Run(ctx context.Context, state *State) error {
 					ToolArgs: json.RawMessage(tc.Function.Arguments),
 				})
 			}
-			resultStr, queryResult := a.executeSQL(ctx, tc, chatbot, allowedTables)
+			resultStr, queryResult := a.executeSQL(ctx, state, tc, chatbot, allowedTables)
 			toolCallCount++
 			if queryResult != nil {
 				state.AppendToolResult(*queryResult)
@@ -205,18 +214,40 @@ func (a *SQLAgent) buildSchemaDescription(ctx context.Context) (string, error) {
 	if a.deps.SchemaBuilder == nil {
 		return "", nil
 	}
-	return a.deps.SchemaBuilder.BuildSchemaDescription(ctx, a.deps.Chatbot.AllowedSchemas, a.deps.Chatbot.AllowedTables)
+	authCtx := a.deps.MCPAuthCtx
+	if authCtx == nil && a.deps.ChatCtx != nil {
+		authCtx = ChatbotAuthContext(a.deps.ChatCtx, a.deps.Chatbot)
+	}
+	return a.deps.SchemaBuilder.BuildAgentSchemaDescription(ctx, a.deps.Chatbot, authCtx)
 }
 
 // executeSQL runs one SQL query via the existing Executor and returns the
 // formatted result string (for the LLM) and the QueryResult (for state).
-func (a *SQLAgent) executeSQL(ctx context.Context, tc ToolCall, chatbot *Chatbot, allowedTables []string) (string, *QueryResult) {
+//
+// The chatbot's intent rules and required columns are checked before the
+// query runs, as they are on the legacy path. They were skipped here on the
+// assumption that the SQL agent's prompt was enough, which it is not: a
+// chatbot whose rules forbid querying my_trips for "What restaurant did I
+// visit?" had exactly that query executed in supervisor mode.
+func (a *SQLAgent) executeSQL(ctx context.Context, state *State, tc ToolCall, chatbot *Chatbot, allowedTables []string) (string, *QueryResult) {
 	var args struct {
 		SQL         string `json:"sql"`
 		Description string `json:"description"`
 	}
 	if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
 		return fmt.Sprintf("Error: failed to parse tool arguments: %v", err), nil
+	}
+
+	if refusal := a.validateIntent(state, chatbot, allowedTables, args.SQL); refusal != "" {
+		if a.deps.Sender != nil {
+			a.deps.Sender.SendAgentThought(ctx, a.deps.ConversationID, AgentThought{
+				Agent:    "sql",
+				Kind:     "tool_result",
+				ToolName: tc.Function.Name,
+				Delta:    refusal,
+			})
+		}
+		return refusal, nil
 	}
 
 	if a.deps.Sender != nil {
@@ -262,23 +293,85 @@ func (a *SQLAgent) executeSQL(ctx context.Context, tc ToolCall, chatbot *Chatbot
 		Data:     result.Rows,
 	}
 
-	// Format for LLM consumption: summary + first 5 rows
+	// Format for LLM consumption: summary + as many rows as fit the budget.
 	resultStr := fmt.Sprintf("Query executed successfully. %s\n", result.Summary)
-	if len(result.Rows) > 0 {
-		maxRows := 5
-		if len(result.Rows) < maxRows {
-			maxRows = len(result.Rows)
-		}
-		sampleData, _ := json.Marshal(result.Rows[:maxRows])
-		resultStr += fmt.Sprintf("Sample data (first %d rows): %s", maxRows, string(sampleData))
+	if payload, _, _ := formatRowsForLLM(result.Rows); payload != "" {
+		resultStr += payload
 	}
 
-	// ponytail: intentionally not running intent/required-columns validation
-	// here — the SQL agent's prompt already enforces good behavior, and the
-	// executor's SQLValidator runs the actual safety checks. Intent rules
-	// remain enforced on the legacy react path for backwards compat.
-
 	return resultStr, queryResult
+}
+
+// maxRowsPayloadChars bounds how much of one query's output the model sees.
+// A fixed five rows made the model guess about anything beyond them (a
+// twelve-row list question was answered from five); a character budget
+// hands over the whole answer for small results and stays bounded for
+// wide ones.
+const maxRowsPayloadChars = 12000
+
+// formatRowsForLLM renders result rows for the model: as many rows as fit
+// in the budget, then a note on what was left out.
+func formatRowsForLLM(rows []map[string]any) (string, int, int) {
+	if len(rows) == 0 {
+		return "", 0, 0
+	}
+	payload := ""
+	shown := 0
+	for _, row := range rows {
+		if shown == 0 {
+			// Even one oversized row is handed over, cut to the budget.
+			data, _ := json.Marshal([]map[string]any{row})
+			if len(data) > maxRowsPayloadChars {
+				data = data[:maxRowsPayloadChars]
+			}
+			payload = fmt.Sprintf("Sample data (1 of %d rows): %s", len(rows), data)
+			shown = 1
+			continue
+		}
+		data, _ := json.Marshal(append([]map[string]any{}, rows[:shown+1]...))
+		if len(data) > maxRowsPayloadChars {
+			break
+		}
+		payload = fmt.Sprintf("Sample data (%d of %d rows): %s", shown+1, len(rows), data)
+		shown++
+	}
+	if shown < len(rows) {
+		payload += fmt.Sprintf("\n(%d of %d rows shown; query again with narrower columns or pagination to see the rest)", shown, len(rows))
+	}
+	return payload, shown, len(rows)
+}
+
+// validateIntent checks a query against the chatbot's intent rules and
+// required columns. It returns the message for the model when the query is
+// refused, and "" when it may run.
+func (a *SQLAgent) validateIntent(state *State, chatbot *Chatbot, allowedTables []string, sql string) string {
+	if len(chatbot.IntentRules) == 0 && len(chatbot.RequiredColumns) == 0 {
+		return ""
+	}
+	validator := NewIntentValidator(chatbot.IntentRules, chatbot.RequiredColumns, chatbot.DefaultTable)
+	tables := NewSQLValidator(chatbot.AllowedSchemas, allowedTables, chatbot.AllowedOperations).Validate(sql).TablesAccessed
+
+	userMessage := state.UserMessage()
+	if result := validator.ValidateIntent(userMessage, sql, tables); !result.Valid {
+		state.AppendMatchedRules(result.MatchedRules...)
+		return refusalForLLM("Intent validation failed", result)
+	}
+	if result := validator.ValidateRequiredColumns(sql, tables); !result.Valid {
+		state.AppendMatchedRules(result.MatchedRules...)
+		return refusalForLLM("Required columns missing", result)
+	}
+	state.AppendMatchedRules(validator.GetMatchedRules(userMessage)...)
+	return ""
+}
+
+// refusalForLLM words a failed validation for the model, the same way the
+// legacy path does.
+func refusalForLLM(what string, result *IntentValidationResult) string {
+	msg := fmt.Sprintf("%s: %s", what, strings.Join(result.Errors, "; "))
+	if len(result.Suggestions) > 0 {
+		msg += fmt.Sprintf(" Suggestions: %s", strings.Join(result.Suggestions, "; "))
+	}
+	return msg
 }
 
 // tailMessages returns the last n messages from a conversation history.

@@ -55,19 +55,14 @@ extraDeploy: []
 ## @param image.pullPolicy Fluxbase image pull policy
 ## @param image.pullSecrets Fluxbase image pull secrets
 ##
-## Image variants:
-##   <version>        full (default): debian-slim with Tesseract OCR, ffmpeg
-##                    (for edge-function video transcoding), and libvips image
-##                    transformations.
-##   <version>-lite   smaller distroless image (~80-120MB) without OCR, ffmpeg,
-##                    or image transforms. Capabilities self-disable at runtime.
-##                    To use it, set tag to e.g. "2026.8.7-lite".
+## One image is published per release: distroless (no shell or package
+## manager), running as uid/gid 1000, with Tesseract OCR and libvips image
+## transformations.
 ##
 image:
   registry: ghcr.io
   repository: nimbleflux/fluxbase
   # Overrides the image tag whose default is the chart appVersion.
-  # Use "<version>-lite" for the smaller distroless image.
   tag: ""
   digest: ""
   ## Specify a imagePullPolicy
@@ -137,6 +132,7 @@ config:
   ## @param config.auth.refresh_expiry Refresh token expiration
   ## @param config.auth.magic_link_expiry Magic link expiration
   ## @param config.auth.password_reset_expiry Password reset link expiration
+  ## @param config.auth.allowed_redirect_origins Extra origins a password-reset link may lead to. The public base URL and CORS allowed origins are always allowed. ["*"] allows any origin (insecure).
   ## @param config.auth.password_min_length Minimum password length
   ## @param config.auth.bcrypt_cost Bcrypt hashing cost (4-31, recommended 10-14)
   ## @param config.auth.signup_enabled Enable user registration
@@ -152,6 +148,7 @@ config:
     refresh_expiry: "2160h"
     magic_link_expiry: "15m"
     password_reset_expiry: "1h"
+    allowed_redirect_origins: []
     password_min_length: null
     bcrypt_cost: 10
     signup_enabled: null
@@ -529,6 +526,8 @@ config:
   ## @param config.ai.max_rows_per_query Max rows per database query
   ## @param config.ai.conversation_cache_ttl Conversation cache TTL
   ## @param config.ai.max_conversation_turns Max conversation turns
+  ## @param config.ai.chat_max_message_size Max bytes of one inbound chat WebSocket message (default 1 MiB)
+  ## @param config.ai.chat_ping_interval How often an idle chat WebSocket is pinged, e.g. '30s' ('0s' disables it)
   ## @param config.ai.sync_allowed_ip_ranges IP ranges allowed for AI sync
   ## @param config.ai.provider_type AI provider type (if set, a read-only config-based provider is added)
   ## @param config.ai.provider_name AI provider name
@@ -560,6 +559,8 @@ config:
     max_rows_per_query: null
     conversation_cache_ttl: null
     max_conversation_turns: null
+    chat_max_message_size: null
+    chat_ping_interval: null
     sync_allowed_ip_ranges: []
     # Provider configuration (if provider_type is set, a read-only config-based provider is added)
     provider_type: ""
@@ -1104,18 +1105,17 @@ podSecurityContext:
 containerSecurityContext:
   enabled: true
   seLinuxOptions: null
-  # The default (full) image runs as uid/gid 1000 (debian user "fluxbase").
-  # For the -lite image (distroless, uid/gid 65532) override both to 65532.
+  # The image runs as uid/gid 1000, which owns its data directories.
   runAsUser: 1000
   runAsGroup: 1000
   runAsNonRoot: true
   privileged: false
   # DEVIATION from hardened defaults: readOnlyRootFilesystem is false because
   # the app and its embedded runtimes still write to the container's own
-  # filesystem in places (temp scratch for ffmpeg/tesseract/image transforms,
+  # filesystem in places (temp scratch for tesseract/image transforms,
   # tsup/bundler temp dirs). The two big writable paths ARE volumes — the Deno
   # cache (/.cache emptyDir) and local storage (PVC) — so if you do not use
-  # OCR/ffmpeg/transforms, setting this to true is worth trying and may work
+  # OCR/transforms, setting this to true is worth trying and may work
   # for your workload.
   readOnlyRootFilesystem: false
   allowPrivilegeEscalation: false

@@ -26,7 +26,7 @@ body = """
 {% for commit in commits %}
 - {% if commit.scope %}**{{ commit.scope }}:** {% endif %}{{ commit.message | upper_first }}\
 {%- if commit.remote.username %} @{{ commit.remote.username }}{% endif %}\
-{%- if commit.breaking %} — **breaking change**{% endif %}
+{%- if commit.breaking %} — **breaking change:** {{ commit.breaking_description | trim }}{% endif %}
 {% endfor %}
 {% endfor %}
 """

@@ -36,6 +36,12 @@ const MFAPendingTokenTTL = 5 * time.Minute
 // issued for TOTP verification during sign-in.
 const MFAPendingPurpose2FA = "2fa"
 
+// MFAPendingPurposeDashboard2FA is the purpose value for mfa_pending tokens
+// issued by the dashboard login. It is distinct from MFAPendingPurpose2FA so a
+// challenge issued for an app-user sign-in cannot be replayed against the
+// dashboard's 2FA endpoint, which mints an administrator session.
+const MFAPendingPurposeDashboard2FA = "dashboard_2fa"
+
 // TokenClaims represents the JWT claims
 type TokenClaims struct {
 	UserID       string                 `json:"user_id"`
@@ -167,6 +173,10 @@ func (m *JWTManager) GenerateAccessToken(userID, email, role string, userMetadat
 		TenantID:        options.tenantID,
 		TenantRole:      options.tenantRole,
 		IsInstanceAdmin: options.isInstanceAdmin,
+		// Anonymous is derived from the user row's app_metadata so the claim
+		// survives refreshes and disappears when the user converts to a real
+		// account (Supabase parity: signInAnonymously).
+		IsAnonymous: isAnonymousAppMetadata(appMetadata),
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    m.issuer,
 			Audience:  []string{"fluxbase"},
@@ -253,6 +263,17 @@ type TenantTokenOptions struct {
 	TenantID        *string
 	TenantRole      string
 	IsInstanceAdmin bool
+}
+
+// isAnonymousAppMetadata reports whether the metadata marks the identity as
+// anonymous (set server-side on anonymous sign-in, cleared on conversion).
+func isAnonymousAppMetadata(metadata any) bool {
+	m, ok := metadata.(map[string]any)
+	if !ok {
+		return false
+	}
+	v, ok := m["is_anonymous"].(bool)
+	return ok && v
 }
 
 // GenerateAccessTokenWithTenant generates a new access token with tenant context

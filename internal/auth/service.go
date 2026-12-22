@@ -86,6 +86,7 @@ func NewService(
 	emailService interface{},
 	baseURL string,
 	metrics *observability.Metrics,
+	opts ...ServiceOption,
 ) *Service {
 	userRepo := NewUserRepository(db)
 	sessionRepo := NewSessionRepository(db)
@@ -206,7 +207,7 @@ func NewService(
 	// Create MFA service
 	mfaService := NewMFAService(userRepo, sessionRepo, jwtManager, passwordHasher, db, cfg)
 
-	return &Service{
+	s := &Service{
 		userRepo:                 userRepo,
 		sessionRepo:              sessionRepo,
 		magicLinkRepo:            magicLinkRepo,
@@ -233,6 +234,26 @@ func NewService(
 		nonceService:             nonceService,
 		emailVerificationService: emailVerificationService,
 	}
+
+	// Reset links may lead to the public base URL and whatever the config
+	// lists; options add more before anyone can request a reset.
+	s.passwordResetService.AllowRedirectOrigins(append([]string{baseURL}, cfg.AllowedRedirectOrigins...)...)
+	for _, opt := range opts {
+		opt(s)
+	}
+
+	return s
+}
+
+// ServiceOption customizes a Service while it is being built.
+type ServiceOption func(*Service)
+
+// WithRedirectOrigins adds the origins a password-reset link may point at, on
+// top of the public base URL and auth.allowed_redirect_origins.
+func WithRedirectOrigins(origins ...string) ServiceOption {
+	return func(s *Service) {
+		s.passwordResetService.AddRedirectOrigins(origins...)
+	}
 }
 
 // SignUpRequest represents a user registration request
@@ -253,6 +274,87 @@ type SignUpResponse struct {
 	RefreshToken              string `json:"refresh_token,omitempty"`
 	ExpiresIn                 int64  `json:"expires_in,omitempty"` // seconds
 	RequiresEmailVerification bool   `json:"requires_email_verification,omitempty"`
+	// IsAnonymous is set by the anonymous sign-in endpoint. The SDK's
+	// AnonymousSignInResponse promises it.
+	IsAnonymous bool `json:"is_anonymous,omitempty"`
+}
+
+// SignInAnonymouslyRequest carries the optional user metadata for an
+// anonymous sign-in (Supabase parity: signInAnonymously({ data })).
+type SignInAnonymouslyRequest struct {
+	UserMetadata map[string]interface{} `json:"data,omitempty"`
+}
+
+// ErrAnonymousSigninDisabled is returned when anonymous sign-in is disabled
+var ErrAnonymousSigninDisabled = errors.New("anonymous sign-in is disabled")
+
+// SignInAnonymously creates a temporary user identity with no email or
+// password (Supabase parity: signInAnonymously). The user row carries a
+// synthetic email (the column is NOT NULL and the address cannot receive
+// mail), app_metadata marks the identity anonymous, and the session is a
+// normal one: the claims carry role "authenticated" plus an is_anonymous
+// flag that survives refreshes. Converting to a real account means setting
+// a real email and password later.
+func (s *Service) SignInAnonymously(ctx context.Context, req SignInAnonymouslyRequest) (*SignUpResponse, error) {
+	if !s.config.IsAnonymousSigninEnabled() {
+		return nil, ErrAnonymousSigninDisabled
+	}
+
+	// A random secret backs the row's password hash: the account cannot be
+	// signed into with credentials until a real email and password are set.
+	randomSecret, tokenErr := GeneratePasswordResetToken()
+	if tokenErr != nil {
+		return nil, fmt.Errorf("failed to generate anonymous secret: %w", tokenErr)
+	}
+	hashedPassword, err := s.passwordHasher.HashPassword(randomSecret)
+	if err != nil {
+		return nil, fmt.Errorf("failed to hash password: %w", err)
+	}
+
+	anonID, tokenErr2 := GeneratePasswordResetToken()
+	if tokenErr2 != nil {
+		return nil, fmt.Errorf("failed to generate anonymous id: %w", tokenErr2)
+	}
+	syntheticEmail := "anon-" + anonID + "@anonymous.invalid"
+	user, err := s.userRepo.Create(ctx, CreateUserRequest{
+		Email: syntheticEmail,
+		// Server-set, like Supabase's provider=anonymous: the JWT claims
+		// derive is_anonymous from this, so refreshes keep the flag until
+		// the identity is converted.
+		AppMetadata: map[string]interface{}{
+			"provider":     "anonymous",
+			"providers":    []string{"anonymous"},
+			"is_anonymous": true,
+		},
+		UserMetadata: req.UserMetadata,
+	}, hashedPassword)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create anonymous user: %w", err)
+	}
+
+	accessToken, refreshToken, _, err := s.jwtManager.GenerateTokenPair(
+		user.ID,
+		user.Email,
+		user.Role,
+		user.UserMetadata,
+		user.AppMetadata,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate tokens: %w", err)
+	}
+
+	expiresAt := time.Now().Add(s.config.RefreshExpiry)
+	if _, err := s.sessionRepo.Create(ctx, user.ID, accessToken, refreshToken, expiresAt); err != nil {
+		return nil, fmt.Errorf("failed to create session: %w", err)
+	}
+
+	return &SignUpResponse{
+		User:         user,
+		AccessToken:  accessToken,
+		RefreshToken: refreshToken,
+		ExpiresIn:    int64(s.config.JWTExpiry.Seconds()),
+		IsAnonymous:  true,
+	}, nil
 }
 
 // SignUp registers a new user with email and password
@@ -610,7 +712,12 @@ func (s *Service) RefreshToken(ctx context.Context, req RefreshTokenRequest) (*R
 		return nil, fmt.Errorf("session expired")
 	}
 
-	// Get user to include metadata in new tokens
+	// The new tokens are minted from the user row, not from the claims of the
+	// token being rotated. Email and metadata can change during a session: an
+	// anonymous identity becomes a permanent account, or the user updates
+	// their email. Copying the old claims would keep is_anonymous and the old
+	// email alive for the rest of the session, and the rotated refresh token
+	// would hand them to every later refresh as well.
 	user, err := s.userRepo.GetByID(ctx, claims.UserID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get user: %w", err)
@@ -619,10 +726,10 @@ func (s *Service) RefreshToken(ctx context.Context, req RefreshTokenRequest) (*R
 	// Generate new access token
 	newAccessToken, _, err := s.jwtManager.GenerateAccessToken(
 		claims.UserID,
-		claims.Email,
+		user.Email,
 		user.Role,
-		claims.UserMetadata,
-		claims.AppMetadata,
+		user.UserMetadata,
+		user.AppMetadata,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate access token: %w", err)
@@ -631,11 +738,11 @@ func (s *Service) RefreshToken(ctx context.Context, req RefreshTokenRequest) (*R
 	// Generate new refresh token (rotation)
 	newRefreshToken, _, err := s.jwtManager.GenerateRefreshToken(
 		claims.UserID,
-		claims.Email,
+		user.Email,
 		user.Role,
 		claims.SessionID,
-		claims.UserMetadata,
-		claims.AppMetadata,
+		user.UserMetadata,
+		user.AppMetadata,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate refresh token: %w", err)

@@ -144,7 +144,7 @@ func (h *KnowledgeBaseHandler) SearchKnowledgeBase(c fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{
-		"results": results,
+		"results": orEmpty(results),
 		"count":   len(results),
 		"query":   req.Query,
 		"mode":    string(searchMode),

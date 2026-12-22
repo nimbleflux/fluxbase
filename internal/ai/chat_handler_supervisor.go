@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/rs/zerolog/log"
 
@@ -32,7 +33,7 @@ func (h *ChatHandler) canRunSupervisor(chatbot *Chatbot) bool {
 //     and falls back to the legacy ReAct loop for safety.
 //   - ran=false: supervisor couldn't start (e.g., no provider). Caller
 //     falls through to the legacy path silently.
-func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContext, chatbot *Chatbot, msg *ClientMessage, userID string, provider Provider) (bool, error) {
+func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContext, chatbot *Chatbot, msg *ClientMessage, userID string, provider Provider, start time.Time, isFirstTurn bool) (bool, error) {
 	if provider == nil {
 		return false, nil
 	}
@@ -45,12 +46,10 @@ func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContex
 	// Read conversation history from the live chat session. Depth respects
 	// the chatbot's MaxConversationTurns (each turn = 1 user + 1 assistant
 	// message, so multiply by 2). Fallback to 6 when unset.
-	historyDepth := 6
-	if chatbot.MaxConversationTurns > 0 {
-		historyDepth = chatbot.MaxConversationTurns * 2
-	}
 	if state2, ok := chatCtx.Conversations[msg.ConversationID]; ok && len(state2.Messages) > 0 {
-		state.SetConversationHistory(tailMessages(state2.Messages, historyDepth))
+		// Long conversations fold their older turns into a summary; the
+		// recent ones stay verbatim.
+		state.SetConversationHistory(summarizeConversationHistory(ctx, chatbot, provider, state2))
 	}
 
 	// Resolve page profile from chatbot config (if any)
@@ -74,6 +73,7 @@ func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContex
 		ChatCtx:         chatCtx,
 		ConversationID:  msg.ConversationID,
 		ToolAuditLogger: h.toolAuditLogger,
+		Confirmer:       h.confirmerFor(chatCtx, chatbot),
 		Sender: &chatHandlerSender{
 			h:              h,
 			chatCtx:        chatCtx,
@@ -85,24 +85,34 @@ func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContex
 
 	graph := NewSupervisorGraph(deps)
 	if err := graph.Run(ctx, state); err != nil {
+		if state.FinalStreamed() {
+			// Part of an answer is on the client already, and what follows
+			// (a fallback loop, another attempt) would stream a different
+			// one underneath it.
+			h.send(chatCtx, ServerMessage{
+				Type:           "content_reset",
+				ConversationID: msg.ConversationID,
+			})
+		}
 		return true, fmt.Errorf("supervisor graph failed: %w", err)
 	}
 
-	// Stream the final response to the client. The supervisor path doesn't
-	// stream token-by-token (each node uses non-streaming calls for
-	// simplicity). If token-streaming is needed in the future, the
-	// synthesizer / single-agent path would switch to ChatStream.
 	finalResponse := state.FinalResponse()
-	if finalResponse == "" {
+	if finalResponse == "" && !state.FinalStreamed() {
 		finalResponse = "I wasn't able to generate a response. Please try again."
 	}
 
-	// Send content to client as one chunk (no streaming).
-	h.send(chatCtx, ServerMessage{
-		Type:           "content",
-		ConversationID: msg.ConversationID,
-		Delta:          finalResponse,
-	})
+	// When the answer was streamed while it was generated (the chatbot has
+	// not opted out of @fluxbase:stream, and the turn was not
+	// investigative), the client already has every word of it. Otherwise it
+	// arrives here as one block, as before.
+	if !state.FinalStreamed() {
+		h.send(chatCtx, ServerMessage{
+			Type:           "content",
+			ConversationID: msg.ConversationID,
+			Delta:          finalResponse,
+		})
+	}
 
 	// Save assistant message with query results + supervisor turn metadata.
 	// Metadata captures per-agent outputs and the supervisor plan so later
@@ -116,6 +126,14 @@ func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContex
 	}
 	totalUsage := state.Usage()
 	_ = h.conversations.AddMessage(ctx, msg.ConversationID, assistantMsg, totalUsage.PromptTokens, totalUsage.CompletionTokens)
+
+	// Response cache store: a first-turn answer that no tool grounded, as on
+	// the legacy loop. A streamed answer is stored whole. A turn that ran SQL, an action or a web search
+	// depends on data fetched at answer time, which the cache key does not
+	// capture.
+	if h.responseCacheEligible(chatbot, isFirstTurn) && supervisorTurnToolFree(state) {
+		h.storeCachedResponse(ctx, chatbot, responseCacheModelKey(chatbot, provider), msg.Content, finalResponse, totalUsage)
+	}
 
 	// Track token usage for daily budget enforcement
 	if chatbot.DailyTokenBudget > 0 {
@@ -139,17 +157,25 @@ func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContex
 		}
 	}
 
-	h.send(chatCtx, ServerMessage{
-		Type:           "done",
-		ConversationID: msg.ConversationID,
-		Usage:          &totalUsage,
-		DailyQuota:     dailyQuota,
-		PageContext:    msg.PageContext,
-	})
+	doneMsg := ServerMessage{
+		Type:               "done",
+		ConversationID:     msg.ConversationID,
+		Usage:              &totalUsage,
+		DailyQuota:         dailyQuota,
+		PageContext:        msg.PageContext,
+		MatchedIntentRules: state.MatchedIntentRules(),
+		Truncated:          state.FinalTruncated(),
+	}
+	if reportVal, ok := state.Get(VerifyReportKey); ok {
+		if report, ok := reportVal.(*VerifyReport); ok {
+			doneMsg.Verify = report.Summary()
+		}
+	}
+	h.sendDone(chatCtx, doneMsg)
 
 	// Record metrics
 	if h.metrics != nil {
-		h.metrics.RecordAIChatRequest(chatbot.Name, "success", 0)
+		h.metrics.RecordAIChatRequest(chatbot.Name, "success", time.Since(start))
 		h.metrics.RecordAITokens(chatbot.Name, totalUsage.PromptTokens, totalUsage.CompletionTokens)
 	}
 
@@ -160,6 +186,26 @@ func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContex
 		Msg("Supervisor turn processed")
 
 	return true, nil
+}
+
+// supervisorTurnToolFree reports whether a turn ran no tool at all: the
+// specialists on its route were the conversation and knowledge-base agents,
+// which answer from the prompt and retrieved documents.
+func supervisorTurnToolFree(state *State) bool {
+	plan, _ := state.Get(SupervisorPlanKey)
+	supervisorPlan, _ := plan.(*SupervisorPlan)
+	if supervisorPlan == nil {
+		return false
+	}
+	if len(state.ToolResults()) > 0 {
+		return false
+	}
+	for _, agent := range supervisorPlan.Route {
+		if agent != "chat" && agent != "kb" {
+			return false
+		}
+	}
+	return true
 }
 
 // buildSupervisorTurnMetadata captures the supervisor's routing decision

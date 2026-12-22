@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/nimbleflux/fluxbase/internal/ai/integrations"
 )
 
 func TestParseSupervisorPlan_ValidJSON(t *testing.T) {
@@ -34,11 +36,14 @@ func TestParseSupervisorPlan_ToleratesStrayProse(t *testing.T) {
 	assert.Equal(t, "English", plan.UserLanguage)
 }
 
-func TestParseSupervisorPlan_RejectsUnknownAgent(t *testing.T) {
-	content := `{"user_language":"English","route":["nonsense"]}`
-	_, err := parseSupervisorPlan(content)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "unknown agent")
+func TestParseSupervisorPlan_DropsUnknownAgent(t *testing.T) {
+	// An unknown agent name no longer fails the plan into the fallback
+	// path; it is dropped, visibly, and the route keeps the real agents.
+	content := `{"user_language":"English","route":["nonsense","sql"]}`
+	plan, err := parseSupervisorPlan(content)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"sql"}, plan.Route)
+	assert.Equal(t, []string{"nonsense"}, plan.Dropped)
 }
 
 func TestParseSupervisorPlan_RejectsMissingJSON(t *testing.T) {
@@ -171,10 +176,15 @@ func TestSupervisorAgent_PageProfileDropsDisallowedAgents_AndKeepsTheRest(t *tes
 	provider.QueueResponse(newSimpleResponse(`{"user_language":"English","route":["web","action"],"requires_synthesis":true,"is_investigative":false,"min_tool_calls":0}`))
 
 	deps := &AgentDeps{
-		Chatbot:     &Chatbot{Name: "test", Model: "gpt-4", WebSearchEnabled: true},
-		Provider:    provider,
-		PageProfile: &PageProfile{Page: "no-web", Agents: []string{"sql", "action"}},
+		Chatbot:      &Chatbot{Name: "test", Model: "gpt-4", WebSearchEnabled: true},
+		Provider:     provider,
+		PageProfile:  &PageProfile{Page: "no-web", Agents: []string{"sql", "action"}},
+		RAGService:   &RAGService{},
+		MCPExecutor:  &MCPToolExecutor{},
+		Integrations: integrations.NewStorage(nil, nil, nil),
 	}
+	deps.Chatbot.KnowledgeBases = []string{"kb-1"}
+	deps.Chatbot.MCPTools = []string{"invoke_rpc"}
 	state := NewState()
 	state.SetUserMessage("what's on this weekend? add it to my plan")
 	state.SetPageProfile(deps.PageProfile)
@@ -196,10 +206,15 @@ func TestSupervisorAgent_FallbackGoesToFirstListedAgent(t *testing.T) {
 	provider.QueueResponse(newSimpleResponse(`{"user_language":"English","route":["web"],"is_investigative":true,"min_tool_calls":1}`))
 
 	deps := &AgentDeps{
-		Chatbot:     &Chatbot{Name: "test", Model: "gpt-4", WebSearchEnabled: true},
-		Provider:    provider,
-		PageProfile: &PageProfile{Page: "no-web", Agents: []string{"action", "chat"}},
+		Chatbot:      &Chatbot{Name: "test", Model: "gpt-4", WebSearchEnabled: true},
+		Provider:     provider,
+		PageProfile:  &PageProfile{Page: "no-web", Agents: []string{"action", "chat"}},
+		RAGService:   &RAGService{},
+		MCPExecutor:  &MCPToolExecutor{},
+		Integrations: integrations.NewStorage(nil, nil, nil),
 	}
+	deps.Chatbot.KnowledgeBases = []string{"kb-1"}
+	deps.Chatbot.MCPTools = []string{"invoke_rpc"}
 	state := NewState()
 	state.SetUserMessage("plan something for this weekend")
 	state.SetPageProfile(deps.PageProfile)

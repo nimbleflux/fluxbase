@@ -13,6 +13,7 @@ Fluxbase is a single-binary Backend-as-a-Service (BaaS). PostgreSQL is the only 
 
 ```
 cmd/fluxbase/main.go     # Server entry point (setup + server creation)
+cmd/fluxbase/healthcheck.go # `fluxbase-server healthcheck`: the images' HEALTHCHECK (GET /livez over loopback)
  internal/api/module.go   # Module interface + ServiceRegistry (dependency injection)
 internal/api/module_*.go # 20 business logic modules (one per domain)
 internal/api/server.go   # Server struct, NewServer, module wiring
@@ -20,6 +21,7 @@ internal/api/server_init.go # Infrastructure: initCore
 internal/api/server_middlewares.go # Middleware setup
 internal/api/server_routes.go # Route setup
 internal/database/retry.go      # ConnectWithRetry extracted from main.go
+internal/database/throttle.go   # WriteThrottle: at most one last_used_at write per key per 5 min per process
 internal/tenantdb/bootstrap_keys.go # EnsureDefaultTenantAndKeys, EnsureServiceKey
 internal/tenantdb/backfill.go   # BackfillTenantIDToDefault
 internal/runtime/execute_helpers.go # buildDenoArgs, startAndStreamOutput
@@ -126,6 +128,7 @@ Server initialization uses a module-based dependency injection system:
 - `internal/functions/handler.go` - Function HTTP handler
 - `internal/functions/loader.go` - Load functions from disk
 - `internal/runtime/runtime.go` - Deno runtime wrapper
+- `internal/runtime/wrap.go` - The bridge pasted around user code. It ends the user's code with a lone `;` before invoking the handler (a default export is rewritten to a `const` in `imports.go`, which would otherwise absorb the invocation), and reads optional env through `_env` because `--allow-env` only names variables the execution was given. `wrap_exec_test.go` runs the bridge in a real Deno when one is installed — extend it when touching the bridge; string assertions alone let two handler-resolution bugs through.
 
 **Background Jobs:**
 
@@ -202,10 +205,13 @@ Server initialization uses a module-based dependency injection system:
 - `internal/ai/provider_anthropic.go` - Native Anthropic Claude provider with explicit `cache_control` prompt caching; supports `tool_choice` (`auto`/`any`/`tool`)
 - `internal/ai/provider_openai.go` - OpenAI/Azure provider (parses `prompt_tokens_details.cached_tokens` from automatic prefix caching). Sends `reasoning_effort` when configured; defaults to `none` for GPT-6-and-later models that carry tools on OpenAI's own API (`provider_azure.go`: for deployments named like a GPT-6 model), and retries a request once with `none` when the model refuses the effort for function tools
 - `internal/ai/chat_handler_message.go` - Turns assemble a static system message + dynamic context message (user ID, time, RAG) so the static prefix is byte-stable across turns for caching. Branches on `ReasoningMode`: `"supervisor"` (default) delegates to the multi-agent graph in `chat_handler_supervisor.go`; `"react"`/`"strict"`/`"none"` use the legacy ReAct loop.
-- `internal/ai/chat_handler_supervisor.go` - `runSupervisorTurn` builds the `AgentDeps` bundle, runs the supervisor graph, streams the final response, and falls back to the legacy ReAct loop on any graph error.
+- `internal/ai/chat_handler_supervisor.go` - `runSupervisorTurn` builds the `AgentDeps` bundle, runs the supervisor graph, and falls back to the legacy ReAct loop on any graph error. Investigative turns are verified (verifier) and a failed verdict gets one streamed repair pass; the verdict travels on `done.verify`. Chatbots with `@fluxbase:confirm-actions` get a `confirmation_required` event before the action agent executes a write, answered by a `confirm` message (`chat_handler_confirm.go`).
+- `internal/ai/chat_handler_provider.go` - Provider resolution: a chatbot without its own provider runs on the tracked instance default, not on whichever provider was cached first. `InvalidateProvider` also forgets the default.
+- `internal/ai/chat_handler_keepalive.go` - Idle chat sockets are pinged every `ai.chat_ping_interval` (default 30s, 0 disables); a connection that misses two pings is closed, and the handler closes the socket on return (the Fiber websocket wrapper never does).
 - `internal/ai/chat_handler_tools.go` - `execute_sql` / MCP tool execution; both paths emit `query_result` events for parity
 - `internal/ai/chat_handler_usage.go` - `GET /api/v1/ai/usage/:chatbotId` (per-user daily quota snapshot)
-- `internal/ai/chatbot_limiter.go` - In-memory per-`(chatbotID, userID)` counters; `GetDailyUsage` returns a `DailyUsage` snapshot; `AddTokenUsage` is called with cached-token-discounted spend
+- `internal/ai/chatbot_limiter.go` - In-memory per-`(chatbotID, userID)` counters; `GetDailyUsage` returns a `DailyUsage` snapshot; `AddTokenUsage` is called with cached-token-discounted spend. The handler takes counters from the platform ratelimit backend when one is wired (`chatbot_limiter_store.go`, `Store.Add`), so quotas survive restarts and are shared across replicas.
+- `internal/ai/conversation_summary.go` - Long conversations fold their older turns into one summary ahead of the verbatim tail (`historyWindow`), one LLM call per change in conversation size.
 - `internal/ai/intent_validator.go` - `GetMatchedRules` surfaces fired rules via the done event's `matched_intent_rules`
 
 **Multi-Agent Supervisor (default ReasoningMode for all chatbots):**
@@ -213,8 +219,10 @@ Server initialization uses a module-based dependency injection system:
 - `internal/ai/graph.go` - Generic graph executor: nodes, edges, conditional edges, parallel fan-out, cycle detection, mutex-safe `State` with typed accessors.
 - `internal/ai/supervisor_graph.go` - Concrete graph wiring for one chatbot turn: supervisor → router → specialists → synthesizer → verifier.
 - `internal/ai/agent_deps.go` - `AgentDeps` bundle (chatbot, provider, services, sender) + `AgentEventSender` interface for WS events.
-- `internal/ai/agent_supervisor.go` - Routing LLM call. Parses JSON `SupervisorPlan` (route, language, investigative flag, min_tool_calls). Applies page-profile whitelist and records the agents it removed in `SupervisorPlan.Dropped`; an emptied route falls back to the page's first listed agent.
-- `internal/ai/agent_specialists.go` - SQL, KB, Action, Chat agents. Each has a focused prompt + tool whitelist + bounded internal loop.
+- `internal/ai/agent_supervisor.go` - Routing LLM call. Parses JSON `SupervisorPlan` (route, language, investigative flag, min_tool_calls) tolerantly: a bare-name route, a numeric language and unknown agent names parse instead of failing the turn. Applies page-profile whitelist and capability substitution (both record what they removed in `SupervisorPlan.Dropped`); an emptied route falls back to the page's first listed agent. The routing call sees the last few turns, trimmed to a character budget.
+- `internal/ai/agent_specialists.go` - SQL, KB, Action, Chat agents. Each has a focused prompt + tool whitelist + bounded internal loop. Answer-producing calls go through `generateFinalAnswer` (streaming, `@fluxbase:stream` opt-out, truncated flag); the action agent gates writes behind the confirmer.
+- `internal/ai/agent_prompts.go` - The supervisor prompt lists only the agents the deployment can run (`capabilitySet`); a plan naming an unavailable agent is dropped onto `SupervisorPlan.Dropped`.
+- `internal/ai/supervisor_graph.go` - Multi-agent routes run concurrently; a partial failure is tolerated when another agent succeeded (progress `agent_failed`), and only an all-failed route falls back.
 - `internal/ai/agent_web.go` - Web Agent specialist. Calls Tavily via the integrations storage; opt-in per chatbot via `@fluxbase:web-search`. Bounded per turn (6 model iterations, 8 Tavily calls) independently of `@fluxbase:max-iterations`; applies the integration's `default_depth` when the model omits one.
 - `internal/ai/agent_synthesizer_verifier.go` - Synthesizer (merges multi-agent output) + Verifier (Unicode-script language check + optional LLM grounding check on investigative turns).
 - `internal/ai/agent_prompts.go` - Per-agent static system prompts (focused ~100 lines each), plus `SpecialistSystemMessages`: the static prompt, then the chatbot's own `export default` prompt (opt out with `@fluxbase:supervisor-domain-prompt false`), then the per-turn dynamic context.
@@ -544,6 +552,7 @@ Git pre-commit hooks automatically run:
 - **Invitation tokens** are stored as SHA-256 hashes (`platform.invitation_tokens.token_hash`). Dual-read with lazy migration supports existing plaintext tokens during upgrade
 - **Edge function env vars**: `internal/runtime/env.go` blocks sensitive vars (`FLUXBASE_DATABASE_URL`, `FLUXBASE_AUTH_JWT_SECRET`, email API keys, etc.) from being passed to Deno functions
 - **Function update columns**: `internal/functions/storage.go` uses a whitelist (`allowedFunctionColumns`) to prevent overwriting protected columns (`id`, `tenant_id`, `created_at`, `updated_at`)
+- **SECURITY DEFINER functions**: EXECUTE defaults to PUBLIC, and definer rights bypass RLS. Functions that read tenant-scoped rows by id and have no policy or server caller are revoked from PUBLIC in the schema files (`ai.sql`: `can_access_document`/`search_chatbot_knowledge`/`search_chunks`; `platform.sql`: `get_setting`/`get_all_settings`) and granted to `service_role, tenant_service`. A new definer function needs the same treatment, or any authenticated user's SQL (chat `execute_sql`, RPC) can read across tenants by uuid. Regression test: `test/e2e/definer_privileges_test.go` (a role with only `authenticated` must be refused — the shared RLS test user inherits every service role and cannot emulate a plain user).
 
 ### Database Connection Safety
 
@@ -555,6 +564,7 @@ Git pre-commit hooks automatically run:
 - **Single source of truth**: Zustand store (`admin/src/stores/auth-store.ts`) manages tokens with safe cookie parsing (try/catch with cleanup on malformed cookies)
 - **Retry guard**: Consolidated `refreshAndRetry()` helper handles all auth refresh paths (401, auth-like response body) with deduplication via `failedQueue`
 - **Error helper**: `admin/src/lib/get-error-message.ts` centralizes error extraction from Axios responses
+- **Dashboard logout revokes refresh tokens**: the dashboard refresh flow is stateless (`DashboardAuthService.RefreshToken` consults no session), so `AdminLogout` blacklists the refresh token (cookie or body) and `RefreshToken` refuses blacklisted tokens. The blacklist's `revoked_by` column references `auth.users`, but dashboard tokens are owned by `platform.users` — `TokenBlacklistRepository.Add` retries with a NULL owner on FK violation 23503 (in a fresh transaction; the first failure aborts the tx). Tests: `platform_refresh_test.go`, `admin_logout_revocation_test.go`.
 
 ### Path Safety
 
@@ -570,6 +580,9 @@ Git pre-commit hooks automatically run:
 ### Email
 
 - **HTML escaping**: All dynamic values in email templates pass through `html.EscapeString` to prevent injection
+- **Chat socket**: `internal/ai/chat_handler.go` caps one inbound WebSocket message at `ai.chat_max_message_size` (default 1 MiB, `config.DefaultAIChatMaxMessageSize`); the websocket library applies no limit of its own and realtime sets its own (`realtime.max_message_size`). `chat_handler_limit_test.go` runs the handler behind a real listener — the cap can only be observed on a live connection.
+- **Anonymous sign-in**: `POST /auth/signup/anonymous` (`internal/auth/service.go` `SignInAnonymously`, Supabase `signInAnonymously` parity) creates a real identity with a synthetic `anon-…@anonymous.invalid` email and `app_metadata.is_anonymous`; JWT claims derive `is_anonymous` from that (survives refresh, clears on conversion). Gate: `auth.anonymous_signin_enabled` (*bool, nil = enabled). Conversion: `UpdateSelfUser` (PATCH /auth/user with email+password) replaces the synthetic email, clears the marker via `userRepo.ConvertAnonymousUser` (privileged: sets the claims GUC past the app_metadata admin trigger), verified when verification is not required.
+- **Reset-link destinations**: `internal/auth/password_reset.go` accepts a `redirect_to` only when its origin (scheme, host, port; default port and case ignored) is the public base URL, an entry of `cors.allowed_origins` (never `*`), or of `auth.allowed_redirect_origins`; anything else is `400 REDIRECT_URL_NOT_ALLOWED`. A new list-valued key needs a `viper.SetDefault` entry in `internal/config/config_defaults.go`, or its `FLUXBASE_*` env var is silently ignored.
 
 ### SSRF Protection
 
@@ -693,6 +706,10 @@ make test-coverage    # Unit tests with coverage report and enforcement
 make test-full        # All tests including E2E (10min)
 make test-coverage-check  # Check coverage thresholds without running tests
 ```
+
+### Golden Files
+
+- `internal/api/testdata/supabase_types/database.types.ts` is the output of the Supabase-shaped type generator (`fluxbase gen types typescript`). `schema_export_supabase_golden_test.go` fails when the renderer's output differs and compiles it with `tsc` against the constraints copied from supabase-js (`generic_types.ts`, `consumer.ts`; skipped where no TypeScript is installed — `bun install` provides one). After an intended change run `UPDATE_GOLDEN=1 go test ./internal/api/ -run TestRenderSupabaseDatabase_MatchesGoldenFile`, then re-run without the variable.
 
 ### Coverage Enforcement
 

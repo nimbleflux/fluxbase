@@ -284,6 +284,30 @@ func (h *AuthHandler) SignUp(c fiber.Ctx) error {
 	return c.Status(fiber.StatusCreated).JSON(resp)
 }
 
+// SignUpAnonymous creates a temporary identity with no credentials
+// (Supabase parity: signInAnonymously). POST /auth/signup/anonymous
+func (h *AuthHandler) SignUpAnonymous(c fiber.Ctx) error {
+	ctx := middleware.CtxWithTenant(c)
+
+	var req auth.SignInAnonymouslyRequest
+	if len(c.Body()) > 0 {
+		if err := ParseBody(c, &req); err != nil {
+			return err
+		}
+	}
+
+	resp, err := h.authService.SignInAnonymously(ctx, req)
+	if err != nil {
+		if errors.Is(err, auth.ErrAnonymousSigninDisabled) {
+			return SendErrorWithCode(c, 403, "Anonymous sign-in is disabled", "ANONYMOUS_SIGNIN_DISABLED")
+		}
+		log.Error().Err(err).Msg("Failed to sign in anonymously")
+		return SendInternalError(c, "Failed to sign in anonymously")
+	}
+
+	return c.Status(fiber.StatusCreated).JSON(resp)
+}
+
 // SignIn handles user login
 // POST /auth/signin
 func (h *AuthHandler) SignIn(c fiber.Ctx) error {

@@ -1,0 +1,146 @@
+package ai
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
+)
+
+// ConfirmationRequest is what a specialist asks the user before it runs a
+// tool call that changes something. It reaches the client as a
+// confirmation_required event and is answered with a confirm message.
+type ConfirmationRequest struct {
+	// ConfirmationID is set by the server and names the question in the
+	// client's confirm message.
+	ConfirmationID string `json:"confirmation_id"`
+	// ConversationID labels the event so a client with several
+	// conversations open knows which one is asking.
+	ConversationID string `json:"-"`
+	Agent          string `json:"agent"`
+	ToolName       string `json:"tool_name"`
+	ToolArgs       json.RawMessage
+	// Reason is one line, written by the model, on what the call will do.
+	Reason string `json:"reason,omitempty"`
+}
+
+// ConfirmationDecision is the answer to a ConfirmationRequest.
+type ConfirmationDecision struct {
+	Approved bool
+	// Reason says why a request was not approved, for the tool result the
+	// model reads: "declined", "timeout" or "no handler".
+	Reason string
+}
+
+// Confirmer asks the user to approve a tool call. The connection's
+// implementation returns once the user answered, the turn was cancelled, or
+// nothing answered in time.
+type Confirmer func(ctx context.Context, req ConfirmationRequest) ConfirmationDecision
+
+// handleConfirm answers a confirmation_required event. An answer to a
+// question that is no longer open (already answered, timed out, or from a
+// turn that was cancelled) is ignored.
+func (h *ChatHandler) handleConfirm(chatCtx *ChatContext, msg *ClientMessage) {
+	if msg.ConfirmationID == "" || msg.Approve == nil {
+		h.sendError(chatCtx, msg.ConversationID, "INVALID_CONFIRMATION", "A confirm message needs confirmation_id and approve")
+		return
+	}
+	if !chatCtx.answerConfirmation(msg.ConfirmationID, *msg.Approve) {
+		log.Debug().
+			Str("confirmation_id", msg.ConfirmationID).
+			Msg("Confirmation answer for a request that is no longer open")
+	}
+}
+
+// confirmationWait is how long a specialist waits for the user's answer.
+const confirmationWait = 2 * time.Minute
+
+// requestConfirmation is the Confirmer of a live connection: it sends the
+// confirmation_required event and waits for the client's confirm message,
+// which the read loop delivers through answerConfirmation.
+func (h *ChatHandler) requestConfirmation(ctx context.Context, chatCtx *ChatContext, req ConfirmationRequest) ConfirmationDecision {
+	req.ConfirmationID = uuid.NewString()
+	answer := chatCtx.askConfirmation(req.ConfirmationID)
+	defer chatCtx.closeConfirmation(req.ConfirmationID)
+
+	h.send(chatCtx, ServerMessage{
+		Type:           "confirmation_required",
+		ConversationID: req.ConversationID,
+		Confirmation:   &req,
+	})
+	if chatCtx.gone.Load() {
+		return ConfirmationDecision{Reason: "connection closed"}
+	}
+
+	select {
+	case approved := <-answer:
+		if approved {
+			return ConfirmationDecision{Approved: true}
+		}
+		return ConfirmationDecision{Reason: "declined"}
+	case <-ctx.Done():
+		return ConfirmationDecision{Reason: "cancelled"}
+	case <-time.After(confirmationWait):
+		return ConfirmationDecision{Reason: "timeout"}
+	}
+}
+
+// declineWithoutConfirmer is the Confirmer for turns that have no connection
+// to ask (tests, one-shot runs). A tool that needs confirmation is not run.
+func declineWithoutConfirmer(context.Context, ConfirmationRequest) ConfirmationDecision {
+	return ConfirmationDecision{Reason: "no handler"}
+}
+
+// confirmerFor returns the turn's Confirmer when the chatbot opted in and
+// the connection can ask: the live confirmation flow. Without the opt-in it
+// returns nil, and tools run directly as they always have. With the opt-in
+// but no connection, a refusing stand-in is returned so nothing executes
+// silently.
+func (h *ChatHandler) confirmerFor(chatCtx *ChatContext, chatbot *Chatbot) Confirmer {
+	if chatbot == nil || !chatbot.ConfirmActions {
+		return nil
+	}
+	if chatCtx == nil || chatCtx.Conn == nil {
+		return declineWithoutConfirmer
+	}
+	return func(ctx context.Context, req ConfirmationRequest) ConfirmationDecision {
+		return h.requestConfirmation(ctx, chatCtx, req)
+	}
+}
+
+// askConfirmation opens a question and returns the channel its answer
+// arrives on.
+func (c *ChatContext) askConfirmation(id string) <-chan bool {
+	answer := make(chan bool, 1)
+	c.confirmMu.Lock()
+	if c.confirmations == nil {
+		c.confirmations = make(map[string]chan bool)
+	}
+	c.confirmations[id] = answer
+	c.confirmMu.Unlock()
+	return answer
+}
+
+// answerConfirmation delivers the client's answer. It reports whether a
+// question with that id was open.
+func (c *ChatContext) answerConfirmation(id string, approved bool) bool {
+	c.confirmMu.Lock()
+	answer, ok := c.confirmations[id]
+	if ok {
+		delete(c.confirmations, id)
+	}
+	c.confirmMu.Unlock()
+	if !ok {
+		return false
+	}
+	answer <- approved
+	return true
+}
+
+func (c *ChatContext) closeConfirmation(id string) {
+	c.confirmMu.Lock()
+	delete(c.confirmations, id)
+	c.confirmMu.Unlock()
+}

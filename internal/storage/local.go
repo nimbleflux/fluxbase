@@ -163,8 +163,12 @@ func (ls *LocalStorage) Upload(ctx context.Context, bucket, key string, data io.
 	// Calculate ETag (MD5 hash)
 	etag := hex.EncodeToString(hash.Sum(nil))
 
-	// Save metadata as extended attributes or separate file
-	if len(opts.Metadata) > 0 {
+	// Persist the content type (and any custom metadata) next to the object:
+	// Download/GetObject read it back from this sidecar. It must be written
+	// whenever a content type is known, not only when custom metadata exists —
+	// otherwise the object is served as application/octet-stream and image
+	// transforms are skipped because the type is no longer recognised as an image.
+	if len(opts.Metadata) > 0 || opts.ContentType != "" {
 		metaPath := filePath + ".meta"
 		metaData := ""
 		for k, v := range opts.Metadata {
@@ -173,7 +177,10 @@ func (ls *LocalStorage) Upload(ctx context.Context, bucket, key string, data io.
 		if opts.ContentType != "" {
 			metaData += fmt.Sprintf("content-type=%s\n", opts.ContentType)
 		}
-		_ = os.WriteFile(metaPath, []byte(metaData), 0o644)
+		if err := os.WriteFile(metaPath, []byte(metaData), 0o644); err != nil {
+			log.Warn().Err(err).Str("bucket", bucket).Str("key", key).
+				Msg("Failed to write object metadata; object will be served as application/octet-stream")
+		}
 	}
 
 	log.Debug().

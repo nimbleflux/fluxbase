@@ -133,7 +133,7 @@ func (a *WebAgent) Run(ctx context.Context, state *State) error {
 	// depend on trip/city context established in earlier turns ("plan my Berlin
 	// trip" → "what's on there this weekend?"). 10 messages keeps ~3-5 turns
 	// of context without bloating the prompt.
-	messages = append(messages, tailMessages(state.ConversationHistory(), 10)...)
+	messages = append(messages, historyWindow(state.ConversationHistory())...)
 	messages = append(messages, Message{Role: RoleUser, Content: userMsg})
 
 	tools := []Tool{WebSearchTool, FetchURLTool}
@@ -150,6 +150,7 @@ func (a *WebAgent) Run(ctx context.Context, state *State) error {
 		model = override
 	}
 
+	maxTokens, temperature := resolveGenerationParams(chatbot, provider)
 	var finalContent string
 	for iter := 0; iter < maxIters; iter++ {
 		if ctx.Err() != nil {
@@ -159,8 +160,8 @@ func (a *WebAgent) Run(ctx context.Context, state *State) error {
 		req := &ChatRequest{
 			Messages:    messages,
 			Model:       model,
-			MaxTokens:   chatbot.MaxTokens,
-			Temperature: chatbot.Temperature,
+			MaxTokens:   maxTokens,
+			Temperature: temperature,
 			Tools:       tools,
 			Stream:      false,
 		}

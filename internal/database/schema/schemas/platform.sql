@@ -1662,6 +1662,8 @@ GRANT EXECUTE ON FUNCTION delete_jsonb_path(p_jsonb jsonb, p_path text) TO tenan
 --
 
 GRANT EXECUTE ON FUNCTION get_all_settings(p_tenant_id uuid) TO tenant_service;
+REVOKE EXECUTE ON FUNCTION get_all_settings(p_tenant_id uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION get_all_settings(p_tenant_id uuid) TO service_role, tenant_service;
 
 --
 -- Name: get_jsonb_path(p_jsonb jsonb, p_path text); Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -1674,6 +1676,12 @@ GRANT EXECUTE ON FUNCTION get_jsonb_path(p_jsonb jsonb, p_path text) TO tenant_s
 --
 
 GRANT EXECUTE ON FUNCTION get_setting(p_tenant_id uuid, p_setting_path text, p_default jsonb) TO tenant_service;
+
+-- SECURITY DEFINER: reads instance_settings for any tenant id it is given and
+-- EXECUTE defaults to PUBLIC, so an authenticated user could read another
+-- tenant's settings by uuid. Restrict to the roles the server uses.
+REVOKE EXECUTE ON FUNCTION get_setting(p_tenant_id uuid, p_setting_path text, p_default jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION get_setting(p_tenant_id uuid, p_setting_path text, p_default jsonb) TO service_role, tenant_service;
 
 --
 -- Name: is_setting_overridable(setting_path text); Type: PRIVILEGE; Schema: privileges; Owner: -

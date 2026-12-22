@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -205,6 +206,42 @@ func TestAuthPasswordReset(t *testing.T) {
 	} else {
 		t.Log("Password reset email not received (MailHog might not be available)")
 	}
+}
+
+// TestAuthPasswordReset_RedirectOrigin tests that a reset link, which carries
+// the token that sets a new password, only goes to an origin the server is
+// configured for. The test server allows none, so every redirect_to is refused
+// before a token is created; the unit tests in internal/auth and internal/api
+// cover which origins are allowed.
+func TestAuthPasswordReset_RedirectOrigin(t *testing.T) {
+	tc := setupAuthTest(t)
+	defer tc.Close()
+
+	email := test.E2ETestEmail()
+	tc.CreateTestUser(email, "oldpassword123")
+
+	var resp *test.APIResponse
+	for _, redirectTo := range []string{
+		"https://evil.example/reset-password",
+		"http://localhost:4000/auth/reset-password",
+		"https://evil.example/reset-password?next=" + url.QueryEscape("https://api.example.com"),
+	} {
+		resp = tc.NewRequest("POST", "/api/v1/auth/password/reset").
+			WithBody(map[string]interface{}{"email": email, "redirect_to": redirectTo}).
+			Send().
+			AssertStatus(fiber.StatusBadRequest)
+
+		var result map[string]interface{}
+		resp.JSON(&result)
+		require.Equal(t, "REDIRECT_URL_NOT_ALLOWED", result["code"], "redirect_to=%s", redirectTo)
+	}
+
+	// Without redirect_to the allowlist plays no part: whether the request then
+	// succeeds only depends on mail being available.
+	resp = tc.NewRequest("POST", "/api/v1/auth/password/reset").
+		WithBody(map[string]interface{}{"email": email}).
+		Send()
+	require.NotEqual(t, fiber.StatusBadRequest, resp.Status(), "body: %s", resp.Body())
 }
 
 // TestAuthMagicLink tests magic link authentication with MailHog

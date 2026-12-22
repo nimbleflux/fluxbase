@@ -405,12 +405,36 @@ func (h *AdminAuthHandler) AdminLogout(c fiber.Ctx) error {
 
 	token := parts[1]
 
+	// Prefer the HttpOnly refresh cookie, falling back to a JSON body field
+	// for clients that keep the refresh token elsewhere — the same precedence
+	// the refresh endpoint applies.
+	refreshToken := c.Cookies(adminRefreshCookieName)
+	if len(c.Body()) > 0 {
+		var req struct {
+			RefreshToken string `json:"refresh_token,omitempty"`
+		}
+		if err := ParseBody(c, &req); err == nil && req.RefreshToken != "" {
+			refreshToken = req.RefreshToken
+		}
+	}
+
 	if err := h.requireAuthService(c); err != nil {
 		return err
 	}
 
 	if err := h.authService.SignOut(ctx, token); err != nil {
 		return SendOperationFailed(c, "logout")
+	}
+
+	// SignOut blacklists the access token, but a dashboard refresh token is
+	// stateless — the refresh flow consults no session — so it has to be
+	// revoked explicitly or it keeps minting access tokens until its own
+	// expiry. Best-effort: logout succeeds even if the write fails, the same
+	// way SignOut treats an access-token blacklist failure.
+	if refreshToken != "" {
+		if err := h.authService.TokenBlacklistService().RevokeToken(ctx, refreshToken, "logout"); err != nil {
+			log.Error().Err(err).Msg("Failed to revoke refresh token during logout")
+		}
 	}
 
 	clearAdminRefreshCookie(c)

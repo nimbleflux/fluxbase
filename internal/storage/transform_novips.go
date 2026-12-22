@@ -113,6 +113,12 @@ func ShutdownVips() {
 	// No-op when vips is not compiled in
 }
 
+// VipsAvailable reports whether this build can transform images (libvips is
+// compiled in). Builds without it must not advertise image transformations.
+func VipsAvailable() bool {
+	return false
+}
+
 // Transform returns an error when vips is not available
 func (t *ImageTransformer) Transform(data io.Reader, contentType string, opts *TransformOptions) (*TransformResult, error) {
 	if opts == nil || (opts.Width == 0 && opts.Height == 0 && opts.Format == "") {

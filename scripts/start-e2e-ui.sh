@@ -169,7 +169,7 @@ start_background() {
         # which can exceed health-check timeouts.
         GO_BIN="/tmp/fluxbase-e2e-ui-server"
         echo -e "${YELLOW}  Compiling...${NC}"
-        if ! go build -tags "ocr" -o "$GO_BIN" cmd/fluxbase/main.go 2>> "$LOGFILE"; then
+        if ! go build -tags "ocr" -o "$GO_BIN" ./cmd/fluxbase 2>> "$LOGFILE"; then
             echo -e "${RED}Go build failed. Check logs: ${LOGFILE}${NC}"
             exit 1
         fi
@@ -237,7 +237,7 @@ start_foreground() {
     # which can exceed health-check timeouts.
     GO_BIN="/tmp/fluxbase-e2e-ui-server"
     echo -e "${YELLOW}  Compiling...${NC}"
-    if ! go build -tags "ocr" -o "$GO_BIN" cmd/fluxbase/main.go; then
+    if ! go build -tags "ocr" -o "$GO_BIN" ./cmd/fluxbase; then
         echo -e "${RED}Go build failed.${NC}"
         exit 1
     fi

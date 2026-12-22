@@ -98,6 +98,50 @@ func TestLocalStorage_UploadAndDownload(t *testing.T) {
 	assert.Equal(t, content, string(buf))
 }
 
+// Regression: an upload without custom metadata must still persist its content
+// type. The sidecar used to be written only when Metadata was non-empty, so
+// such objects were served as application/octet-stream and skipped by image
+// transforms, which only run for recognised image types.
+func TestLocalStorage_UploadWithoutMetadata_PersistsContentType(t *testing.T) {
+	storage, _ := setupLocalStorage(t)
+	ctx := context.Background()
+
+	bucket := "images"
+	key := "photo.png"
+	content := "png-bytes"
+
+	_, err := storage.Upload(ctx, bucket, key, strings.NewReader(content), int64(len(content)), &UploadOptions{ContentType: "image/png"})
+	require.NoError(t, err)
+
+	sidecar, err := os.ReadFile(filepath.Join(storage.basePath, bucket, key+".meta"))
+	require.NoError(t, err, "content type must be persisted next to the object")
+	assert.Contains(t, string(sidecar), "content-type=image/png")
+
+	_, downloaded, err := storage.Download(ctx, bucket, key, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "image/png", downloaded.ContentType)
+
+	info, err := storage.GetObject(ctx, bucket, key)
+	require.NoError(t, err)
+	assert.Equal(t, "image/png", info.ContentType)
+}
+
+// Objects written by releases that did not persist content types have no
+// sidecar; the provider reports the generic type for them.
+func TestLocalStorage_DownloadLegacyObjectWithoutSidecar_ReportsGenericContentType(t *testing.T) {
+	storage, _ := setupLocalStorage(t)
+	ctx := context.Background()
+
+	bucket := "legacy"
+	key := "old.png"
+	require.NoError(t, os.MkdirAll(filepath.Join(storage.basePath, bucket), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(storage.basePath, bucket, key), []byte("png-bytes"), 0o644))
+
+	_, obj, err := storage.Download(ctx, bucket, key, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "application/octet-stream", obj.ContentType)
+}
+
 func TestLocalStorage_UploadWithPath(t *testing.T) {
 	storage, _ := setupLocalStorage(t)
 	ctx := context.Background()

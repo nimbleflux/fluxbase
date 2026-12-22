@@ -17,7 +17,7 @@ import (
 )
 
 // batchInsert handles batch insert operations
-func (h *RESTHandler) batchInsert(ctx context.Context, c fiber.Ctx, table database.TableInfo, dataArray []map[string]interface{}, isUpsert bool, ignoreDuplicates bool, defaultToNull bool, onConflict string) error {
+func (h *RESTHandler) batchInsert(ctx context.Context, c fiber.Ctx, table database.TableInfo, dataArray []map[string]interface{}, isUpsert bool, ignoreDuplicates bool, keepMissingValues bool, onConflict string) error {
 	if len(dataArray) == 0 {
 		return SendBadRequest(c, "Empty array provided", ErrCodeInvalidInput)
 	}
@@ -124,48 +124,10 @@ func (h *RESTHandler) batchInsert(ctx context.Context, c fiber.Ctx, table databa
 				conflictTarget,
 			)
 		} else {
-			// Build UPDATE SET clause (all columns except conflict target)
-			updateClauses := make([]string, 0)
-
-			// If defaultToNull is true, we need to update ALL columns in the table, not just the ones provided
-			if defaultToNull {
-				// Get all columns from table and set them either to EXCLUDED.column or NULL
-				for _, tableCol := range table.Columns {
-					colName := tableCol.Name
-					// Skip columns that are part of the conflict target
-					if h.isInConflictTarget(colName, conflictTargetColumns) {
-						continue
-					}
-
-					quotedColName := quoteIdentifier(colName)
-
-					// Check if column was provided in the data
-					columnProvided := false
-					for _, providedCol := range columnNames {
-						if providedCol == colName {
-							columnProvided = true
-							break
-						}
-					}
-
-					if columnProvided {
-						// Use the provided value
-						updateClauses = append(updateClauses, fmt.Sprintf("%s = EXCLUDED.%s", quotedColName, quotedColName))
-					} else {
-						// Set to NULL (missing column)
-						updateClauses = append(updateClauses, fmt.Sprintf("%s = NULL", quotedColName))
-					}
-				}
-			} else {
-				// Only update columns that were provided
-				for i, col := range columns {
-					// Skip columns that are part of the conflict target (use unquoted name for comparison)
-					if !h.isInConflictTarget(columnNames[i], conflictTargetColumns) {
-						// col is already quoted
-						updateClauses = append(updateClauses, fmt.Sprintf("%s = EXCLUDED.%s", col, col))
-					}
-				}
-			}
+			// UPDATE SET: every column outside the conflict target (missing ones
+			// to NULL), or only the provided ones with `missing=default`
+			// (Supabase's defaultToNull:false). See upsertSetClauses.
+			updateClauses := upsertSetClauses(table, columnNames, conflictTargetColumns, keepMissingValues)
 
 			if len(updateClauses) > 0 {
 				query += fmt.Sprintf(

@@ -23,10 +23,10 @@ import (
 	"github.com/nimbleflux/fluxbase/internal/database"
 )
 
-// newSecurityFixTestService connects to the test database and builds an auth
-// service for handler-level security tests. Skips when the DB is unavailable
-// (e.g. unit-only runs without a database).
-func newSecurityFixTestService(t *testing.T) (*auth.Service, *database.Connection) {
+// newSecurityFixTestDB connects to the test database for handler-level tests
+// and closes it when the test ends. Skips when the DB is unavailable (e.g.
+// unit-only runs without a database).
+func newSecurityFixTestDB(t *testing.T) *database.Connection {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping database test in short mode")
@@ -71,6 +71,13 @@ func newSecurityFixTestService(t *testing.T) (*auth.Service, *database.Connectio
 		t.Skipf("test database unhealthy: %v", err)
 	}
 	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+// newSecurityFixTestService builds an auth service on the test database.
+func newSecurityFixTestService(t *testing.T) (*auth.Service, *database.Connection) {
+	t.Helper()
+	db := newSecurityFixTestDB(t)
 
 	authConfig := &config.AuthConfig{
 		JWTSecret:      "test-secret-key-for-security-fix-tests",

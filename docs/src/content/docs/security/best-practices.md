@@ -948,7 +948,7 @@ snyk container test fluxbase/fluxbase:latest
 
 ```dockerfile
 # Dockerfile
-FROM node:25-alpine
+FROM node:24-alpine
 
 # Create non-root user
 RUN addgroup -g 1001 -S fluxbase && \
@@ -1012,6 +1012,19 @@ spec:
               drop:
                 - ALL
 ```
+
+### 6. Run the Image as Published: Distroless
+
+Fluxbase publishes one image per release. It runs as a non-root user (uid/gid
+1000) on a distroless base: there is no shell and no package manager for an
+attacker to use after a compromise, and the system packages that carry most
+CVEs are absent. The download is about 155 MiB on amd64.
+
+The trade-off is operability: `docker exec <container> sh` does not work, so
+debug with `docker debug`, `kubectl debug`, or the structured logs and metrics.
+Health checks need no shell: the image ships a built-in probe
+(`fluxbase-server healthcheck`), and the Helm chart's probes are plain HTTP
+GETs. See [Docker deployment: the image](/deployment/docker/#image-variants).
 
 ---
 

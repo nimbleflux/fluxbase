@@ -86,6 +86,9 @@ func (s *Server) buildKnowledgeBaseRouteDeps() *routes.KnowledgeBaseDeps {
 	if s.AI.Reranker != nil {
 		handler.SetReranker(s.AI.Reranker)
 	}
+	// End users upload image-based PDFs through these routes too (SDK, user
+	// tokens); without the OCR service they fail even when OCR is configured.
+	handler.SetOCRService(s.AI.OCRService)
 
 	deps.ListKBs = handler.ListMyKnowledgeBases
 	deps.CreateKB = handler.CreateMyKnowledgeBase

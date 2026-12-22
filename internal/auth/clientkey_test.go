@@ -356,7 +356,7 @@ func TestValidateClientKey(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
-		_, _ = db.Exec(ctx, "DELETE FROM auth.client_keys WHERE name IN ('test-validate-key', 'test-expired-key', 'test-revokable-key', 'test-last-used')")
+		_, _ = db.Exec(ctx, "DELETE FROM auth.client_keys WHERE name IN ('test-validate-key', 'test-expired-key', 'test-revokable-key', 'test-last-used', 'test-last-used-throttled')")
 	})
 
 	t.Run("Validate valid client key", func(t *testing.T) {
@@ -417,6 +417,42 @@ func TestValidateClientKey(t *testing.T) {
 		// Verify last_used_at was updated
 		assert.NotNil(t, validated.LastUsedAt)
 		assert.True(t, validated.LastUsedAt.After(fresh.CreatedAt))
+	})
+
+	t.Run("Validate persists last_used_at once per interval", func(t *testing.T) {
+		fresh, err := service.GenerateClientKey(ctx, "test-last-used-throttled", nil, nil, defaultScopes, 0, nil)
+		require.NoError(t, err)
+
+		persisted := func() *time.Time {
+			var at *time.Time
+			require.NoError(t, db.QueryRow(ctx, "SELECT last_used_at FROM auth.client_keys WHERE id = $1", fresh.ID).Scan(&at))
+			return at
+		}
+
+		// The first use is written.
+		_, err = service.ValidateClientKey(ctx, fresh.PlaintextKey)
+		require.NoError(t, err)
+		require.NotNil(t, persisted())
+
+		// A recognisable value: a second write in the same interval would replace it.
+		stale := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+		_, err = db.Exec(ctx, "UPDATE auth.client_keys SET last_used_at = $1 WHERE id = $2", stale, fresh.ID)
+		require.NoError(t, err)
+
+		// A second use inside the interval is not written, but is reported as used now.
+		validated, err := service.ValidateClientKey(ctx, fresh.PlaintextKey)
+		require.NoError(t, err)
+		require.NotNil(t, validated.LastUsedAt)
+		assert.True(t, validated.LastUsedAt.After(stale))
+		require.NotNil(t, persisted())
+		assert.True(t, persisted().Equal(stale), "last_used_at is written at most once per interval per key")
+
+		// Once the key is due again, the next use is written.
+		service.lastUsed.Forget(fresh.ID.String())
+		_, err = service.ValidateClientKey(ctx, fresh.PlaintextKey)
+		require.NoError(t, err)
+		require.NotNil(t, persisted())
+		assert.True(t, persisted().After(stale))
 	})
 }
 

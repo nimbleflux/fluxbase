@@ -49,41 +49,31 @@ func TenantMiddleware(cfg TenantConfig) fiber.Handler {
 
 		// 1. Check X-FB-Tenant header (explicit override)
 		if headerTenant := c.Get("X-FB-Tenant"); headerTenant != "" {
-			// Validate user is member of this tenant (if authenticated)
-			if userID != "" {
-				isMember, err := ValidateTenantMembership(c.Context(), cfg.DB, userID, headerTenant)
+			// The header carries the tenant's id or its slug (the CLI sends the
+			// configured slug). It is resolved to the id here: everything
+			// downstream compares the tenant id with it (the RLS session setting,
+			// membership checks), so a stored slug silently matched nothing.
+			headerID, err := resolveTenantIdentifier(c.Context(), cfg.DB, headerTenant)
+			switch {
+			case errors.Is(err, pgx.ErrNoRows):
+				// Unknown tenant: fall through to the JWT/default resolution below
+				// instead of returning 404. Auth has not run yet (this middleware
+				// runs before it on the handler chain) and may provide a valid
+				// tenant via a JWT claim, and a stale header must not block admin
+				// requests.
+				log.Debug().Str("tenant", headerTenant).Msg("Header tenant not found, falling through to default")
+			case err != nil:
+				log.Debug().Err(err).Str("tenant", headerTenant).Msg("Failed to resolve header tenant")
+			case userID != "":
+				// Validate user is member of this tenant (if authenticated).
+				isMember, err := ValidateTenantMembership(c.Context(), cfg.DB, userID, headerID)
 				if err != nil {
-					log.Debug().Err(err).Str("tenant_id", headerTenant).Msg("Failed to validate tenant membership")
+					log.Debug().Err(err).Str("tenant_id", headerID).Msg("Failed to validate tenant membership")
 				} else if isMember {
-					tenantID = headerTenant
-					tenantSource = "header"
+					tenantID, tenantSource = headerID, "header"
 				}
-			} else {
-				// For anonymous/unauthenticated requests, validate the tenant exists.
-				// If the header references a non-existent tenant, fall through to
-				// the default/JWT resolution below instead of returning 404.
-				// This prevents stale X-FB-Tenant headers from blocking all admin
-				// requests when auth hasn't run yet (middleware ordering: tenant
-				// runs before auth on the handler chain).
-				if headerTenant != "" {
-					var exists bool
-					err := cfg.DB.Pool().QueryRow(
-						c.Context(),
-						`SELECT EXISTS(SELECT 1 FROM platform.tenants WHERE (id::text = $1 OR slug = $1) AND deleted_at IS NULL)`,
-						headerTenant,
-					).Scan(&exists)
-					if err != nil {
-						log.Debug().Err(err).Str("tenant", headerTenant).Msg("Failed to validate tenant for anonymous request")
-					} else if exists {
-						tenantID = headerTenant
-						tenantSource = "header"
-					} else {
-						// Tenant not found — fall through to default/JWT resolution.
-						// Don't return 404: auth middleware hasn't run yet and may
-						// provide a valid tenant via JWT claim.
-						log.Debug().Str("tenant", headerTenant).Msg("Header tenant not found, falling through to default")
-					}
-				}
+			default:
+				tenantID, tenantSource = headerID, "header"
 			}
 		}
 
@@ -308,6 +298,22 @@ func RequireTenantParamAccess(c fiber.Ctx, checker TenantParamAccessChecker, ten
 			Msg("Failed to validate tenant path parameter access")
 	}
 	return err == nil && hasAccess
+}
+
+// resolveTenantIdentifier returns the id of the tenant that identifier names. The
+// X-FB-Tenant header accepts either the id or the slug. It returns
+// pgx.ErrNoRows when there is no such tenant.
+func resolveTenantIdentifier(ctx context.Context, db *database.Connection, identifier string) (string, error) {
+	var id string
+	err := db.Pool().QueryRow(
+		ctx,
+		`SELECT id::text FROM platform.tenants WHERE (id::text = $1 OR slug = $1) AND deleted_at IS NULL`,
+		identifier,
+	).Scan(&id)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve tenant %q: %w", identifier, err)
+	}
+	return id, nil
 }
 
 // ValidateTenantMembership checks if user is assigned to manage the specified tenant

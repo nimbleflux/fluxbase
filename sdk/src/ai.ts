@@ -3,7 +3,7 @@
  * Provides WebSocket-based chat functionality with streaming support
  */
 
-import type { AIAgentThought, AIAgentTransition, AIChatbotLookupResponse, AIChatbotSummary, AIChatClientMessage, AIChatServerMessage, AIDailyQuotaSnapshot, AIMatchedIntentRule, AIUsageStats, AIUserConversationDetail, FluxbaseError, ListConversationsOptions, ListConversationsResult, UpdateConversationOptions } from "./types";
+import type { AIAgentThought, AIAgentTransition, AIChatbotLookupResponse, AIChatbotSummary, AIChatClientMessage, AIChatServerMessage, AIConfirmationRequest, AIDailyQuotaSnapshot, AIMatchedIntentRule, AIVerifySummary, AIUsageStats, AIUserConversationDetail, FluxbaseError, ListConversationsOptions, ListConversationsResult, UpdateConversationOptions } from "./types";
 
 /**
  * Event types for chat callbacks
@@ -13,10 +13,12 @@ export type AIChatEventType =
   | "chat_started"
   | "progress"
   | "content"
+  | "content_reset"
   | "query_result"
   | "tool_result"
   | "agent_transition"
   | "agent_thought"
+  | "confirmation_required"
   | "done"
   | "error"
   | "cancelled"
@@ -49,6 +51,12 @@ export interface AIChatEvent {
   code?: string;
   /** Underlying cause of an error, on error events. Present for instance admins only. */
   detail?: string;
+  /** True on done events whose answer stopped at the model's token limit. */
+  truncated?: boolean;
+  /** Verifier verdict, on done events of investigative turns. */
+  verify?: AIVerifySummary;
+  /** A tool call awaiting the user's answer, on confirmation_required events. */
+  confirmation?: AIConfirmationRequest;
 }
 
 /**
@@ -63,6 +71,12 @@ export interface AIChatOptions {
   onEvent?: (event: AIChatEvent) => void;
   /** Callback for content chunks (streaming) */
   onContent?: (delta: string, conversationId: string) => void;
+  /**
+   * Callback when a streamed answer is withdrawn (content_reset). A turn
+   * that failed halfway resets the client before regenerating; the next
+   * onContent deltas are the new answer.
+   */
+  onContentReset?: (conversationId: string) => void;
   /** Callback for progress updates */
   onProgress?: (step: string, message: string, conversationId: string) => void;
   /** Callback for query results */
@@ -84,6 +98,8 @@ export interface AIChatOptions {
     extras?: {
       matched_intent_rules?: AIMatchedIntentRule[];
       daily_quota?: AIDailyQuotaSnapshot;
+      truncated?: boolean;
+      verify?: AIVerifySummary;
     },
   ) => void;
   /**
@@ -116,6 +132,15 @@ export interface AIChatOptions {
    * `detail` is the server's underlying cause. The server attaches it for
    * instance admins only, so it is absent for other users.
    */
+  /**
+   * Callback for confirmation_required events. Fires when a chatbot with
+   * @fluxbase:confirm-actions asks before a write runs. Answer it with
+   * chat.confirm(req.confirmation_id, approved).
+   */
+  onConfirmationRequired?: (
+    request: AIConfirmationRequest,
+    conversationId: string,
+  ) => void;
   onError?: (
     error: string,
     code: string | undefined,
@@ -366,6 +391,29 @@ export class FluxbaseAIChat {
   }
 
   /**
+   * Answer a confirmation_required event: whether the user approves the
+   * tool call it described. Chatbots with @fluxbase:confirm-actions ask
+   * before a write runs; the turn proceeds (or refuses the tool) once the
+   * answer arrives.
+   *
+   * @param confirmationId - The id from the confirmation_required event
+   * @param approved - Whether to let the tool run
+   */
+  confirm(confirmationId: string, approved: boolean): void {
+    if (!this.isConnected()) {
+      throw new Error("Not connected to AI chat");
+    }
+
+    const message: AIChatClientMessage = {
+      type: "confirm",
+      confirmation_id: confirmationId,
+      approve: approved,
+    };
+
+    this.sendOrThrow(message);
+  }
+
+  /**
    * Send a message on the WebSocket, re-checking the connection state first.
    * Guards against the socket closing between the isConnected() check and
    * the send (TOCTOU), which would otherwise throw an opaque DOMException.
@@ -423,6 +471,24 @@ export class FluxbaseAIChat {
               current + message.delta,
             );
             this.options.onContent?.(message.delta, message.conversation_id);
+          }
+          break;
+
+        case "content_reset":
+          // The answer the client has so far is withdrawn (a streamed turn
+          // failed halfway); what follows is a new generation.
+          if (message.conversation_id) {
+            this.accumulatedContent.set(message.conversation_id, "");
+            this.options.onContentReset?.(message.conversation_id);
+          }
+          break;
+
+        case "confirmation_required":
+          if (message.conversation_id && message.confirmation) {
+            this.options.onConfirmationRequired?.(
+              message.confirmation,
+              message.conversation_id,
+            );
           }
           break;
 
@@ -498,6 +564,8 @@ export class FluxbaseAIChat {
               {
                 matched_intent_rules: message.matched_intent_rules,
                 daily_quota: message.daily_quota,
+                truncated: message.truncated,
+                verify: message.verify,
               },
             );
           }
@@ -557,6 +625,9 @@ export class FluxbaseAIChat {
       error: message.error,
       code: message.code,
       detail: message.detail,
+      truncated: message.truncated,
+      verify: message.verify,
+      confirmation: message.confirmation,
     };
   }
 

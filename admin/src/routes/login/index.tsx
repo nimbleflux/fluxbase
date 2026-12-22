@@ -237,9 +237,16 @@ function LoginPage() {
       })
 
       // Check if 2FA is required
-      if (response.requires_2fa && response.user_id) {
-        // Store user_id for OTP verification
+      if (response.requires_2fa) {
+        if (!response.user_id || !response.mfa_token) {
+          toast.error('Two-factor challenge missing', {
+            description: 'The server did not return a 2FA challenge. Please log in again.',
+          })
+          return
+        }
+        // Store the challenge for the verification step
         sessionStorage.setItem('2fa_user_id', response.user_id)
+        sessionStorage.setItem('2fa_mfa_token', response.mfa_token)
         toast.info('Two-factor authentication required')
         navigate({ to: '/login/otp' })
         return

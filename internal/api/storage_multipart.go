@@ -69,7 +69,7 @@ func (h *StorageHandler) MultipartUpload(c fiber.Ctx) error {
 		return SendBadRequest(c, "no files provided", ErrCodeMissingField)
 	}
 
-	var uploaded []storage.Object
+	uploaded := make([]storage.Object, 0)
 	var errors []string
 
 	// Upload each file

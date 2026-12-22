@@ -2,38 +2,33 @@
 # Multi-Stage Dockerfile for Fluxbase (glibc-only, no musl)
 # ------------------------------------------------------------------------------
 #
-# Two image flavors are produced from this single Dockerfile, selected by the
-# FLAVOR build argument:
+# One production image, built on distroless/base-debian12: glibc CGO binary
+# (pg_query_go's C parser requires cgo) with Deno, pgschema, Tesseract OCR and
+# libvips image transformations. No shell and no package manager inside the
+# container; health checks use the built-in `fluxbase-server healthcheck`
+# subcommand (the image's HEALTHCHECK), and Kubernetes probes use httpGet on
+# /livez and /health.
 #
-#   FLAVOR=full (default):  debian:bookworm-slim runtime. Includes Tesseract
-#                           OCR, ffmpeg (for edge-function video transcoding),
-#                           and libvips-backed image transformations. Built with
-#                           `go build -tags "ocr vips"` and CGO_ENABLED=1.
-#                           Tag suffix: none (this is the default image).
+# Two optional capability switches (build-time, both default true):
+#   WITH_OCR=false    omit Tesseract OCR (scanned-document ingestion)
+#   WITH_VIPS=false   omit libvips storage image transformations
+# The build tags follow the switches, so the binary matches the image; the
+# features self-disable at runtime and report unavailable via the API.
 #
-#   FLAVOR=lite:            distroless/base-debian12 runtime. CGO-enabled glibc
-#                           binary (pg_query_go's C parser requires cgo) built
-#                           WITHOUT the ocr/vips tags. No OCR, no ffmpeg, no
-#                           image transforms (smaller than full). Capabilities
-#                           self-disable at runtime and report unavailable via
-#                           the API. Tag suffix: -lite.
+# The image ships no media tools for user code (no ffmpeg, no archive
+# utilities). Edge functions and jobs run in a sandbox that cannot spawn
+# subprocesses, so a binary in the image would be unreachable from them;
+# image resizing is available to user code through the storage transformation
+# API and through pure-JavaScript libraries inside the sandbox.
 #
 # Usage:
-#   Full (default, with admin UI):  docker build -t fluxbase:latest .
-#                                   (FLAVOR=full is the default; builds the
-#                                    final stage runtime-full.)
-#   Lite (smaller, no media deps):  docker build --build-arg FLAVOR=lite \
-#                                          --target runtime-lite -t fluxbase:lite .
+#   Production image (default):     docker build -t fluxbase:latest .
+#   Without OCR:                    docker build --build-arg WITH_OCR=false .
+#   Without OCR and transforms:     docker build --build-arg WITH_OCR=false \
+#                                          --build-arg WITH_VIPS=false .
 #   Backend only (for testing):     docker build --target go-builder -t fluxbase:backend .
 #
-# NOTE: FLAVOR selects the go-builder's CGO/build-tag configuration, while the
-# --target flag selects which runtime stage is emitted. They must agree:
-#   FLAVOR=full  -> (no --target, or --target runtime-full)
-#   FLAVOR=lite  -> --target runtime-lite
-#
 # ------------------------------------------------------------------------------
-
-ARG FLAVOR=full
 
 FROM denoland/deno:bin-2.6.4@sha256:6da792238fa246d07e7a4f4ade1ffe43bd8b72a0a7bebb5bc91d437734fd9d42 AS deno-bin
 
@@ -44,7 +39,18 @@ FROM oven/bun:1.4.5-debian@sha256:3dddea58e1f8f2240eca906b023fedb944f9a8352515a3
 
 WORKDIR /build
 
-# Copy all workspace files (excluding node_modules via .dockerignore)
+# Install Node.js first so the layer survives source changes (bun has
+# compatibility issues with the Vite build, which runs under Node).
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    set -eu; \
+    rm -f /etc/apt/apt.conf.d/docker-clean; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends nodejs npm; \
+    rm -rf /var/lib/apt/lists/*
+
+# Copy workspace manifests and sources (excluding node_modules via .dockerignore).
+# Only docs/package.json is needed here: it makes `docs` a resolvable workspace
+# for `bun install`. Nothing in the admin build imports the docs sources.
 COPY package.json bun.lock ./
 COPY sdk/ ./sdk/
 COPY sdk-react/ ./sdk-react/
@@ -52,7 +58,7 @@ COPY sdk-svelte/ ./sdk-svelte/
 COPY sdk-next/ ./sdk-next/
 COPY sdk-vue/ ./sdk-vue/
 COPY admin/ ./admin/
-COPY docs/ ./docs/
+COPY docs/package.json ./docs/package.json
 
 # Install dependencies (no-cache to avoid integrity issues)
 RUN bun install --no-cache
@@ -71,9 +77,6 @@ RUN bun run --cwd sdk-react build
 # (SDK exports point to dist/ which didn't exist during initial install)
 RUN bun install
 
-# Install Node.js for vite build (bun has compatibility issues with vite 7)
-RUN apt-get update && apt-get install -y --no-install-recommends nodejs npm && rm -rf /var/lib/apt/lists/*
-
 # Build admin UI (use npx with node for better vite compatibility)
 RUN cd /build/admin && bunx tsc -b && npx vite build
 
@@ -81,32 +84,24 @@ RUN cd /build/admin && bunx tsc -b && npx vite build
 # ------------------------------------------------------------------------------
 # Stage 2: Build Go Binary
 # ------------------------------------------------------------------------------
-FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS go-builder
+FROM golang:1.26.12-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0 AS go-builder
 
-ARG FLAVOR=full
+ARG WITH_OCR=true
+ARG WITH_VIPS=true
 
-# Install build dependencies. CGO is required for BOTH flavors because
-# pg_query_go (used for SQL validation) compiles a C parser via cgo. The
-# Tesseract/Leptonica/libvips dev packages are only needed by the full flavor
-# (they back the OCR + image-transform code paths); the lite flavor omits them
-# and compiles without the `ocr vips` tags, so those code paths use their stubs.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    git \
-    make \
-    gcc \
-    g++ \
-    pkg-config \
-    ca-certificates \
-    && case "$FLAVOR" in \
-         full) apt-get install -y --no-install-recommends \
-                 libtesseract-dev \
-                 libleptonica-dev \
-                 libvips-dev \
-                 poppler-utils;; \
-         lite) ;; \
-         *) echo "Unsupported FLAVOR: $FLAVOR (expected 'full' or 'lite')" && exit 1;; \
-       esac \
-    && rm -rf /var/lib/apt/lists/*
+# Install build dependencies. CGO is required because pg_query_go (used for SQL
+# validation) compiles a C parser via cgo. The Tesseract/Leptonica and libvips
+# dev packages back the OCR and image-transform code paths and are only
+# installed when the corresponding capability is kept.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    set -eu; \
+    rm -f /etc/apt/apt.conf.d/docker-clean; \
+    pkgs="git make gcc g++ pkg-config ca-certificates"; \
+    if [ "$WITH_OCR" = true ]; then pkgs="$pkgs libtesseract-dev libleptonica-dev"; fi; \
+    if [ "$WITH_VIPS" = true ]; then pkgs="$pkgs libvips-dev"; fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends $pkgs; \
+    rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
 
@@ -129,17 +124,16 @@ ARG VERSION=dev
 ARG COMMIT=unknown
 ARG BUILD_DATE=unknown
 
-# Build the Go binary.
-#   full: CGO enabled, glibc-native, OCR + vips build tags (Tesseract + libvips).
-#   lite: CGO enabled (pg_query_go needs the C parser), no OCR/vips tags so the
-#         stubs compile in. The lite binary is glibc-linked (NOT pure-static),
-#         so it runs on distroless/base-debian12 (glibc) but not on scratch.
-RUN set -eux; \
-    if [ "$FLAVOR" = "full" ]; then \
-      BUILD_TAGS="ocr vips"; \
-    else \
-      BUILD_TAGS=""; \
-    fi; \
+# Build the Go binary. Build tags follow the capabilities kept in the image:
+#   ocr   -> Tesseract (cgo)
+#   vips  -> libvips image transformations (cgo)
+# With neither tag the stub implementations compile in and the features
+# report unavailable at runtime. The binary is glibc-linked (NOT pure-static).
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    set -eux; \
+    BUILD_TAGS=""; \
+    if [ "$WITH_OCR" = true ]; then BUILD_TAGS="ocr"; fi; \
+    if [ "$WITH_VIPS" = true ]; then BUILD_TAGS="${BUILD_TAGS:+$BUILD_TAGS }vips"; fi; \
     CGO_ENABLED=1 GOOS=linux go build \
       -tags "$BUILD_TAGS" \
       -ldflags="-w -s \
@@ -151,7 +145,7 @@ RUN set -eux; \
 
 
 # ------------------------------------------------------------------------------
-# Stage 3a: Fetch pgschema (shared by both runtime images)
+# Stage 3a: Fetch pgschema
 # ------------------------------------------------------------------------------
 FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS pgschema-fetcher
 
@@ -179,145 +173,132 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 
 
 # ------------------------------------------------------------------------------
-# Stage 3b: Prepare writable runtime directories for the distroless lite image.
+# Stage 3b: Prepare writable runtime directories.
 #
-# base-debian12:nonroot runs as uid/gid 65532, but distroless has no shell, so
-# we cannot `mkdir`/`chown` inside the lite stage itself. We create the runtime
-# dirs here with the right owner and copy them into the lite stage with
-# --chown. This mirrors what runtime-full does via `mkdir + chown`. Without it,
-# a named or anonymous volume mounted on /app/storage is root-owned, the
-# LocalStorage.Health probe cannot write .health_check, and validateStorageHealth
-# aborts startup (see cmd/fluxbase/main.go).
+# base-debian12:nonroot runs as uid/gid 65532, but the image runs as uid 1000
+# (the uid the historical Debian image used, so bind mounts keep working), and
+# distroless has no shell, so we cannot `mkdir`/`chown` inside the runtime
+# stage itself. We create the runtime dirs here with the right owner and copy
+# them into the runtime stage. Without this, a named or anonymous volume
+# mounted on /app/storage is root-owned, the LocalStorage.Health probe cannot
+# write .health_check, and validateStorageHealth aborts startup (see
+# cmd/fluxbase/main.go).
 # ------------------------------------------------------------------------------
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS lite-dirs
+FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS runtime-dirs
 RUN mkdir -p /appdir/storage /appdir/config /appdir/data /appdir/logs \
-    && chown -R 65532:65532 /appdir
+    && chown -R 1000:1000 /appdir
 
 
 # ------------------------------------------------------------------------------
-# Stage 3c: Lite Production Runtime Image (distroless, glibc CGO binary)
-# ------------------------------------------------------------------------------
-FROM gcr.io/distroless/base-debian12:nonroot@sha256:7f0c72cd138b442ae0deeb69c08b1acf5525439ba251a49ad93c320a061567e5 AS runtime-lite
-
-ARG VERSION=dev
-ARG COMMIT=unknown
-ARG BUILD_DATE=unknown
-
-LABEL maintainer="Fluxbase Team" \
-      description="Fluxbase - Production-Ready Backend-as-a-Service (lite, no OCR/ffmpeg/vips)" \
-      version="${VERSION}" \
-      commit="${COMMIT}" \
-      build-date="${BUILD_DATE}" \
-      org.opencontainers.image.variant="lite"
-
-WORKDIR /app
-
-# Copy the Go binary and helper binaries. The binary is glibc-linked (cgo is
-# required for pg_query_go), and distroless/base-debian12 ships glibc, so it
-# runs here. The deno binary is also glibc-linked and runs unmodified.
-COPY --from=go-builder /build/fluxbase-server /usr/local/bin/fluxbase-server
-COPY --from=deno-bin /deno /usr/local/bin/deno
-COPY --from=pgschema-fetcher /usr/local/bin/pgschema /usr/local/bin/pgschema
-
-# Seed writable runtime directories owned by uid/gid 65532 (the :nonroot user).
-# distroless has no shell, so we cannot mkdir/chown at runtime; COPY --chown
-# from the lite-dirs stage bakes in the correct ownership. This makes
-# /app/storage writable when an anonymous volume is mounted (Docker copies
-# existing image-owned content into a new anonymous volume with ownership
-# preserved), matching what runtime-full sets up via mkdir + chown. Required so
-# LocalStorage.Health can write its .health_check probe on first boot.
-COPY --from=lite-dirs --chown=65532:65532 /appdir/storage /app/storage
-COPY --from=lite-dirs --chown=65532:65532 /appdir/config  /app/config
-COPY --from=lite-dirs --chown=65532:65532 /appdir/data    /app/data
-COPY --from=lite-dirs --chown=65532:65532 /appdir/logs    /app/logs
-
-# distroless :nonroot runs as uid 65532. The runtime writes /tmp/deno for edge
-# functions; base-debian12 provides a writable /tmp by default.
-ENV FLUXBASE_SERVER_ADDRESS=:8080 \
-    FLUXBASE_DEBUG=false \
-    FLUXBASE_LOGGING_CONSOLE_LEVEL=info \
-    FLUXBASE_DATABASE_MAX_CONNECTIONS=25 \
-    FLUXBASE_DATABASE_MIN_CONNECTIONS=5 \
-    TMPDIR=/tmp
-
-EXPOSE 8080
-# No HEALTHCHECK: distroless has no shell/wget. Rely on external probes
-# (docker compose healthcheck / k8s liveness) hitting GET /livez, and k8s
-# readiness hitting GET /health for dependency-aware gating.
-
-USER nonroot:nonroot
-
-VOLUME ["/app/storage", "/app/config", "/app/logs"]
-
-ENTRYPOINT ["fluxbase-server"]
-
-
-# ------------------------------------------------------------------------------
-# Stage 3d: Full Production Runtime Image (glibc, with OCR/ffmpeg/vips)
+# Stage 3c: Native libraries for the distroless runtime
 #
-# This is the FINAL stage (and therefore the default image produced by
-# `docker build` with no --target), preserving the historical default behavior.
-# The lite image is produced with `docker build --target runtime-lite`.
+# Debian is just the package source: the server binary, the OCR tools and every
+# library they need are collected into a staging root
+# (deploy/docker/stage-natives.sh), except the libraries the distroless base
+# already ships.
 # ------------------------------------------------------------------------------
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS runtime-full
+FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS natives
+
+ARG WITH_OCR=true
+ARG WITH_VIPS=true
+
+# The same runtime packages the historical Debian image installed, minus the
+# shell tools.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    set -eu; \
+    rm -f /etc/apt/apt.conf.d/docker-clean; \
+    pkgs="libstdc++6"; \
+    if [ "$WITH_OCR" = true ]; then pkgs="$pkgs tesseract-ocr tesseract-ocr-eng libtesseract5 liblept5 poppler-utils"; fi; \
+    if [ "$WITH_VIPS" = true ]; then pkgs="$pkgs libvips"; fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends $pkgs; \
+    rm -rf /var/lib/apt/lists/*
+
+COPY --from=go-builder /build/fluxbase-server /work/fluxbase-server
+# The distroless base's own libraries: they are never staged over.
+COPY --from=gcr.io/distroless/base-debian12:nonroot@sha256:7f0c72cd138b442ae0deeb69c08b1acf5525439ba251a49ad93c320a061567e5 \
+    /usr/lib /base/usr/lib
+COPY deploy/docker/stage-natives.sh /stage-natives.sh
+
+# Roots beyond what ldd finds in the server binary: programs the server
+# executes, data directories, and libraries that are only dlopen'ed.
+RUN set -eu; \
+    roots="$(ldd /work/fluxbase-server | awk '{ if ($2 == "=>") print $3; else if ($1 ~ /^\//) print $1 }' | grep -E '^/' | tr '\n' ' ')"; \
+    if [ "$WITH_OCR" = true ]; then roots="$roots /usr/bin/tesseract /usr/bin/pdftoppm $(echo /usr/share/tesseract-ocr/*/tessdata)"; fi; \
+    if [ "$WITH_VIPS" = true ]; then roots="$roots $(echo /usr/lib/*-linux-gnu/vips-modules-*)"; fi; \
+    # shellcheck disable=SC2086
+    sh /stage-natives.sh /opt/natives /base $roots
+
+
+# ------------------------------------------------------------------------------
+# Stage 4: Production Runtime Image (distroless, glibc CGO binary)
+#
+#   docker build -t fluxbase:latest .
+#
+# OCR, image transforms, Deno and pgschema are included; WITH_OCR=false and
+# WITH_VIPS=false drop the media stacks at build time. There is no shell or
+# package manager inside the container: `docker exec <ctr> sh` and `curl`
+# inside the container are not available, so health checks use the built-in
+# `fluxbase-server healthcheck` (as the image's HEALTHCHECK does). It runs as
+# uid 1000, the uid the historical Debian image used, so bind-mounted storage
+# keeps working.
+# ------------------------------------------------------------------------------
+FROM gcr.io/distroless/base-debian12:nonroot@sha256:7f0c72cd138b442ae0deeb69c08b1acf5525439ba251a49ad93c320a061567e5 AS runtime-full
 
 ARG VERSION=dev
 ARG COMMIT=unknown
 ARG BUILD_DATE=unknown
 
 LABEL maintainer="Fluxbase Team" \
-      description="Fluxbase - Production-Ready Backend-as-a-Service (full)" \
+      description="Fluxbase - Production-Ready Backend-as-a-Service (distroless, no shell)" \
       version="${VERSION}" \
       commit="${COMMIT}" \
       build-date="${BUILD_DATE}" \
       org.opencontainers.image.variant="full"
 
-# Install runtime dependencies (OCR, media, image transforms)
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates \
-    tzdata \
-    curl \
-    gnupg \
-    tesseract-ocr \
-    tesseract-ocr-eng \
-    libtesseract5 \
-    libleptonica-dev \
-    libvips \
-    poppler-utils \
-    ffmpeg \
-    libstdc++6 \
-    wget \
-    unzip \
-    && rm -rf /var/lib/apt/lists/*
-
-COPY --from=deno-bin /deno /usr/local/bin/deno
-COPY --from=pgschema-fetcher /usr/local/bin/pgschema /usr/local/bin/pgschema
-
-# Create non-root user
-RUN groupadd -g 1000 fluxbase \
-    && useradd -u 1000 -g fluxbase -s /usr/sbin/nologin fluxbase
-
 WORKDIR /app
 
-# Copy binary
 COPY --from=go-builder /build/fluxbase-server /usr/local/bin/fluxbase-server
+COPY --from=deno-bin /deno /usr/local/bin/deno
+COPY --from=pgschema-fetcher /usr/local/bin/pgschema /usr/local/bin/pgschema
+COPY --from=natives /opt/natives/ /
 
-# Create directories
-RUN mkdir -p /app/storage /app/config /app/data /app/logs \
-    && chown -R fluxbase:fluxbase /app
+# Seed writable runtime directories owned by uid/gid 1000 (see runtime-dirs).
+# --chown is load-bearing: without it the COPY landed root-owned and the
+# storage volume was unwritable for the runtime user.
+COPY --from=runtime-dirs --chown=1000:1000 /appdir/storage /app/storage
+COPY --from=runtime-dirs --chown=1000:1000 /appdir/config  /app/config
+COPY --from=runtime-dirs --chown=1000:1000 /appdir/data    /app/data
+COPY --from=runtime-dirs --chown=1000:1000 /appdir/logs    /app/logs
 
-USER fluxbase
+# Same uid/gid as the historical Debian image, so bind-mounted storage keeps
+# working.
+USER 1000:1000
 
-EXPOSE 8080
+# deno needs libgcc_s.so.1, which the distroless base does not ship. Take the
+# one library from the builder (same Debian release, so the glibc it was built
+# against matches). The glob keeps the path architecture-neutral; /lib is on
+# the loader's default search path.
+COPY --from=go-builder /usr/lib/*-linux-gnu/libgcc_s.so.1 /lib/
+# Fail the build instead of shipping an image whose function runtime cannot
+# start. Exec form: distroless has no shell. Runs as the image's user.
+RUN ["/usr/local/bin/deno", "--version"]
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD wget -q --spider http://localhost:8080/livez || exit 1
-
-ENV FLUXBASE_SERVER_ADDRESS=:8080 \
+ENV HOME=/tmp \
+    TMPDIR=/tmp \
+    FLUXBASE_SERVER_ADDRESS=:8080 \
     FLUXBASE_DEBUG=false \
     FLUXBASE_LOGGING_CONSOLE_LEVEL=info \
     FLUXBASE_DATABASE_MAX_CONNECTIONS=25 \
     FLUXBASE_DATABASE_MIN_CONNECTIONS=5
+
+EXPOSE 8080
+
+# Built-in liveness probe: distroless has no shell or wget, so the server
+# checks itself (`fluxbase-server healthcheck` GETs /livez over loopback).
+# Kubernetes readiness should still hit GET /health for dependency-aware gating.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["fluxbase-server", "healthcheck"]
 
 VOLUME ["/app/storage", "/app/config", "/app/logs"]
 

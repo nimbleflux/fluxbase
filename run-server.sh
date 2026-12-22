@@ -23,6 +23,16 @@ trap cleanup SIGINT SIGTERM
 # Add Deno to PATH (required for edge functions)
 export PATH="$HOME/.deno/bin:$PATH"
 
+# Dev-friendly resource defaults: the server idles at ~63 MB, but the default
+# 25-connection pool keeps ~10 idle Postgres backends around (each costing
+# memory on the database side). Two connections cover local development fine;
+# an explicit FLUXBASE_DATABASE_* value in the environment always wins.
+export FLUXBASE_DATABASE_MAX_CONNECTIONS="${FLUXBASE_DATABASE_MAX_CONNECTIONS:-10}"
+export FLUXBASE_DATABASE_MIN_CONNECTIONS="${FLUXBASE_DATABASE_MIN_CONNECTIONS:-1}"
+# make dev-backend serves the admin UI straight from the embed; with Vite HMR
+# (:5050) the embed only hosts the placeholder that links over to it.
+export FLUXBASE_ADMIN_ENABLED="${FLUXBASE_ADMIN_ENABLED:-true}"
+
 echo -e "${YELLOW}Starting fluxbase...${NC}"
 echo -e "${GREEN}Server will be available at:${NC}"
 echo -e "  ${GREEN}API:${NC}  http://localhost:8080/api/v1/"
@@ -38,7 +48,7 @@ echo ""
 BUILD_TAGS="${BUILD_TAGS-ocr}"
 TAGS_ARGS=()
 [ -n "$BUILD_TAGS" ] && TAGS_ARGS=(-tags "$BUILD_TAGS")
-GOGC=50 go run "${TAGS_ARGS[@]}" cmd/fluxbase/main.go &
+GOGC=50 go run "${TAGS_ARGS[@]}" ./cmd/fluxbase &
 SERVER_PID=$!
 
 # Wait for the server process

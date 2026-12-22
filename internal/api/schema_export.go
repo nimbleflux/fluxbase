@@ -33,7 +33,7 @@ type TypeScriptExportRequest struct {
 	Schemas          []string `json:"schemas"`           // Schemas to include (default: ["public"])
 	IncludeFunctions bool     `json:"include_functions"` // Include RPC function types
 	IncludeViews     bool     `json:"include_views"`     // Include view types
-	Format           string   `json:"format"`            // "types" (interfaces only) or "full" (with helpers)
+	Format           string   `json:"format"`            // "types" (interfaces only), "full" (with helpers), or "supabase" (Supabase-shaped Database interface)
 }
 
 // HandleExportTypeScript generates TypeScript type definitions from the database schema
@@ -68,10 +68,21 @@ func (h *SchemaExportHandler) HandleExportTypeScript(c fiber.Ctx) error {
 	}
 
 	// Generate TypeScript
-	output, err := h.generateTypeScript(ctx, req)
-	if err != nil {
-		log.Error().Err(err).Msg("Failed to generate TypeScript types")
-		return SendInternalError(c, "Failed to generate TypeScript types")
+	var output string
+	if req.Format == "supabase" {
+		var genErr error
+		output, genErr = h.generateSupabaseTypes(ctx, req)
+		if genErr != nil {
+			log.Error().Err(genErr).Msg("Failed to generate Supabase-shaped TypeScript types")
+			return SendInternalError(c, "Failed to generate TypeScript types")
+		}
+	} else {
+		var genErr error
+		output, genErr = h.generateTypeScript(ctx, req)
+		if genErr != nil {
+			log.Error().Err(genErr).Msg("Failed to generate TypeScript types")
+			return SendInternalError(c, "Failed to generate TypeScript types")
+		}
 	}
 
 	// Set content type based on request method and accept header
@@ -386,6 +397,14 @@ func (h *SchemaExportHandler) generateDatabaseNamespace(tablesBySchema map[strin
 func pgTypeToTS(pgType string) string {
 	// Normalize the type name (lowercase, strip array suffix temporarily)
 	normalizedType := strings.ToLower(strings.TrimSpace(pgType))
+
+	// information_schema names an array type after its element with a leading
+	// underscore (udt_name: _text, _int4). The inspector reports that name for
+	// ARRAY columns; without this they mapped to the bare element type.
+	if element, isArray := strings.CutPrefix(normalizedType, "_"); isArray {
+		return pgTypeToTS(element) + "[]"
+	}
+
 	isArray := strings.HasSuffix(normalizedType, "[]") || strings.HasPrefix(normalizedType, "array")
 
 	// Handle ARRAY type syntax: ARRAY[type] or type[]

@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -256,6 +257,13 @@ func parseASTValue(v ast.Value) interface{} {
 
 // PostgresTypeToGraphQL maps PostgreSQL data types to GraphQL types
 func PostgresTypeToGraphQL(pgType string, isNullable bool) graphql.Output {
+	// Array types, returned as JSON for simplicity. The schema inspector
+	// reports an ARRAY column by its element type with a leading underscore
+	// (information_schema's udt_name: _text, _int4).
+	if pgType == "ARRAY" || pgType == "array" || strings.HasPrefix(pgType, "_") || strings.HasSuffix(pgType, "[]") {
+		return withNonNull(JSONScalar, isNullable)
+	}
+
 	var baseType graphql.Output
 
 	switch pgType {
@@ -294,10 +302,6 @@ func PostgresTypeToGraphQL(pgType string, isNullable bool) graphql.Output {
 		"date", "time", "time without time zone", "time with time zone", "timetz", "interval":
 		baseType = DateTimeScalar
 
-	// Array types (return as JSON for simplicity)
-	case "ARRAY", "array":
-		baseType = JSONScalar
-
 	// Binary types
 	case "bytea":
 		baseType = graphql.String
@@ -324,20 +328,18 @@ func PostgresTypeToGraphQL(pgType string, isNullable bool) graphql.Output {
 
 	// Enum types and other custom types - treat as string
 	default:
-		// Check if it's an array type (ends with [])
-		if len(pgType) > 2 && pgType[len(pgType)-2:] == "[]" {
-			baseType = JSONScalar
-		} else {
-			// Default to string for unknown types (including enums)
-			baseType = graphql.String
-		}
+		baseType = graphql.String
 	}
 
-	// Wrap in NonNull if not nullable
+	return withNonNull(baseType, isNullable)
+}
+
+// withNonNull wraps a GraphQL type in NonNull unless the column is nullable.
+func withNonNull(t graphql.Output, isNullable bool) graphql.Output {
 	if !isNullable {
-		return graphql.NewNonNull(baseType)
+		return graphql.NewNonNull(t)
 	}
-	return baseType
+	return t
 }
 
 // GraphQLFilterOperators defines available filter operators for each type

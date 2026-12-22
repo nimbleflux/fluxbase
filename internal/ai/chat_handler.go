@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/gofiber/contrib/v3/websocket"
 	"github.com/gofiber/fiber/v3"
@@ -21,6 +24,20 @@ import (
 	"github.com/nimbleflux/fluxbase/internal/observability"
 )
 
+// chatLimiter is the quota surface a chat turn consumes. The in-memory
+// ChatbotLimiter serves single-instance deployments; the store-backed one
+// in chatbot_limiter_store.go serves multi-replica deployments through the
+// configured ratelimit backend (memory, PostgreSQL or Redis).
+type chatLimiter interface {
+	WithinRateLimit(chatbotID, userID string, limit int) bool
+	CheckRateLimit(chatbotID, userID string, limit int) bool
+	WithinDailyRequestLimit(chatbotID, userID string, limit int) bool
+	CheckDailyRequestLimit(chatbotID, userID string, limit int) bool
+	CheckDailyTokenBudget(chatbotID, userID string, budget, tokensToAdd int) bool
+	AddTokenUsage(chatbotID, userID string, tokens int)
+	GetDailyUsage(chatbotID, userID string, requestsLimit, tokensLimit int) DailyUsage
+}
+
 // ChatHandler handles WebSocket chat connections
 type ChatHandler struct {
 	storage         *Storage
@@ -34,8 +51,15 @@ type ChatHandler struct {
 	metrics         *observability.Metrics
 	config          *config.AIConfig
 	providers       map[string]Provider
-	providersMu     sync.RWMutex
-	limiter         *ChatbotLimiter
+	// defaultProviderID is the cache key of the provider that was resolved
+	// as the instance default. It is empty until the default is first
+	// resolved, and InvalidateProvider clears it on every call: any provider
+	// mutation may have changed which provider is the default, and the next
+	// default lookup then re-reads storage (one cheap query) instead of
+	// serving the previous default until the process restarts.
+	defaultProviderID string
+	providersMu       sync.RWMutex
+	limiter           chatLimiter
 	// embeddingService is retained for the response cache question
 	// embeddings; may be nil when vector search is not configured.
 	embeddingService *EmbeddingService
@@ -85,6 +109,15 @@ func NewChatHandler(
 		providers:        make(map[string]Provider),
 		limiter:          NewChatbotLimiter(),
 		embeddingService: embeddingService,
+	}
+}
+
+// SetChatLimiter replaces the handler's quota limiter. The AI module calls
+// it with the store-backed limiter when a ratelimit backend is configured,
+// so per-user quotas survive restarts and are shared across replicas.
+func (h *ChatHandler) SetChatLimiter(limiter chatLimiter) {
+	if limiter != nil {
+		h.limiter = limiter
 	}
 }
 
@@ -138,12 +171,18 @@ func (h *ChatHandler) SetMCPResources(resources MCPResourceReader) {
 // from the database. Called by the admin Handler when a provider is mutated
 // (config update, deletion, default change). Without this, rotated API keys
 // and changed models never take effect for the chat path.
+//
+// It also forgets which cached provider was the default. Setting a new
+// default only invalidates that provider's own entry, so the previous default
+// would otherwise stay cached and keep serving every chatbot without a
+// provider of its own.
 func (h *ChatHandler) InvalidateProvider(providerID string) {
 	if providerID == "" {
 		return
 	}
 	h.providersMu.Lock()
 	delete(h.providers, providerID)
+	h.defaultProviderID = ""
 	h.providersMu.Unlock()
 }
 
@@ -201,6 +240,9 @@ type ClientMessage struct {
 	ConversationID    string `json:"conversation_id,omitempty"`
 	Content           string `json:"content,omitempty"`
 	ImpersonateUserID string `json:"impersonate_user_id,omitempty"` // Admin-only: test as this user
+	// ConfirmationID and Approve answer a confirmation_required event.
+	ConfirmationID string `json:"confirmation_id,omitempty"`
+	Approve        *bool  `json:"approve,omitempty"`
 	// PageContext is the optional page-context string sent per-message by
 	// clients that embed a single chatbot across multiple app pages. When
 	// present, the supervisor looks up the matching PageProfile (if any)
@@ -229,6 +271,14 @@ type ServerMessage struct {
 	// MatchedIntentRules surfaces the intent rules that fired for this turn
 	// (Add 5). Empty/omitted when no rules match or no rules are configured.
 	MatchedIntentRules []MatchedIntentRule `json:"matched_intent_rules,omitempty"`
+	// Truncated is true on done events whose answer stopped at the model's
+	// token limit rather than finishing (finish_reason=length). The text is
+	// what the model produced; a client can offer "continue".
+	Truncated bool `json:"truncated,omitempty"`
+	// Verify is set on done events of investigative turns: the verifier's
+	// verdict on the answer's language and grounding, and whether a failed
+	// verdict was repaired. Omitted when the turn was not verified.
+	Verify *VerifySummary `json:"verify,omitempty"`
 	// DailyQuota carries the per-user remaining quota snapshot at turn end
 	// (Ask 2). Omitted when no daily limits are configured for the chatbot.
 	DailyQuota *DailyQuotaSnapshot `json:"daily_quota,omitempty"`
@@ -249,8 +299,12 @@ type ServerMessage struct {
 	// when chatbot.ShowReasoning is false (only reasoning kind —
 	// tool_call/tool_result events still emit so users see actions).
 	AgentThought *AgentThought `json:"agent_thought,omitempty"`
-	Error        string        `json:"error,omitempty"`
-	Code         string        `json:"code,omitempty"`
+	// Confirmation is set on confirmation_required events: the tool call a
+	// specialist wants to run and will run only once the client answers it
+	// with a confirm message. Sent only for chatbots that opted in.
+	Confirmation *ConfirmationRequest `json:"confirmation,omitempty"`
+	Error        string               `json:"error,omitempty"`
+	Code         string               `json:"code,omitempty"`
 	// Detail is the underlying cause of an error, sent to instance admins
 	// only (see errorWithDetail). Omitted for everyone else.
 	Detail string `json:"detail,omitempty"`
@@ -271,7 +325,15 @@ type Quota struct {
 	Limit int `json:"limit"`
 }
 
-// ChatContext holds the context for a chat session
+// ChatContext holds the context for a chat session: one WebSocket
+// connection and everything that runs on it.
+//
+// A connection reads on one goroutine and generates on another, so the
+// turn in flight can be cancelled while the read loop keeps reading. The
+// fields below are either set once before the loop starts or guarded by
+// the connection's own sequencing: the identity fields change only in
+// start_chat, which runs on the same worker as the turns, between two of
+// them.
 type ChatContext struct {
 	Conn          *websocket.Conn
 	UserID        *string
@@ -281,7 +343,27 @@ type ChatContext struct {
 	UserAgent     string
 	Conversations map[string]*ConversationState
 	ActiveChatbot *Chatbot
-	Cancel        context.CancelFunc
+
+	// Ctx lives as long as the connection. Cancel ends it, and with it every
+	// turn derived from it: the client disconnected, or a write failed.
+	Ctx    context.Context
+	Cancel context.CancelFunc
+
+	// writes are serialised because the read loop answers some messages
+	// while a turn streams its events.
+	writeMu sync.Mutex
+	// gone is set by the first failed write. Later sends are dropped rather
+	// than written to a connection that is no longer there.
+	gone atomic.Bool
+	// turnFinished is set when the running turn sent its last event.
+	turnFinished atomic.Bool
+
+	turnMu sync.Mutex
+	// turn is the generation in flight, nil when the connection is idle.
+	turn *inFlightTurn
+
+	confirmMu     sync.Mutex
+	confirmations map[string]chan bool
 }
 
 // HandleWebSocket handles a WebSocket chat connection upgrade
@@ -295,10 +377,75 @@ func (h *ChatHandler) HandleWebSocket(c fiber.Ctx) error {
 	return websocket.New(h.handleConnection)(c)
 }
 
+// maxMessageSize is the cap on one inbound chat message in bytes.
+func (h *ChatHandler) maxMessageSize() int64 {
+	if h.config != nil {
+		return h.config.GetChatMaxMessageSize()
+	}
+	return config.DefaultAIChatMaxMessageSize
+}
+
+// inFlightTurn is the generation currently running on a connection.
+type inFlightTurn struct {
+	conversationID string
+	cancel         context.CancelFunc
+	// done is closed once the turn's handler has returned.
+	done chan struct{}
+}
+
+// cancelTurn cancels the turn in flight when it matches conversationID (any
+// turn when that is empty), and reports whether there was one.
+func (c *ChatContext) cancelTurn(conversationID string) bool {
+	c.turnMu.Lock()
+	turn := c.turn
+	c.turnMu.Unlock()
+	if turn == nil || (conversationID != "" && turn.conversationID != conversationID) {
+		return false
+	}
+	turn.cancel()
+	return true
+}
+
+func (c *ChatContext) setTurn(turn *inFlightTurn) {
+	c.turnMu.Lock()
+	c.turn = turn
+	c.turnMu.Unlock()
+}
+
+// maxQueuedMessages is how many messages one connection may have waiting
+// behind the turn in flight. They run in order, as they did when the read
+// loop handled each one before reading the next; beyond this a message is
+// refused instead of buffered.
+const maxQueuedMessages = 4
+
+// writeWait bounds one WebSocket write. A client that stopped reading must
+// not hold a turn, and with it the connection's write lock, forever.
+const writeWait = 15 * time.Second
+
 // handleConnection handles an individual WebSocket connection
 func (h *ChatHandler) handleConnection(c *websocket.Conn) {
+	// Cap inbound message size so one large message cannot exhaust server
+	// memory; the websocket library applies no limit of its own. A message
+	// over the cap fails the read and the library closes with 1009.
+	c.SetReadLimit(h.maxMessageSize())
+
+	// The websocket wrapper runs this handler on a hijacked connection and
+	// tells the HTTP server to leave hijacked connections alone, so nothing
+	// closes the socket once the handler returns. Until now nothing did:
+	// every chat connection that ended, by the client closing it or by a
+	// failed read, stayed half-open on the server until the process did.
+	defer func() {
+		_ = c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(writeWait))
+		_ = c.Close()
+	}()
+
+	h.serveConnection(c, h.newChatContext(c))
+}
+
+// newChatContext builds the connection's context from the auth middleware's
+// locals. It is separate from serveConnection so tests can supply their own.
+func (h *ChatHandler) newChatContext(c *websocket.Conn) *ChatContext {
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 
 	if tenantID := extractStringDefault(c.Locals("tenant_id"), ""); tenantID != "" {
 		ctx = database.ContextWithTenant(ctx, tenantID)
@@ -310,53 +457,69 @@ func (h *ChatHandler) handleConnection(c *websocket.Conn) {
 	// database role is derived from those with the same mapping the REST
 	// path uses. Without this, JWT-authenticated chat users executed SQL
 	// as the anon database role.
-	userID := extractString(c.Locals("user_id"))
-	role := ResolveDatabaseRole(c.Locals("rls_role"), c.Locals("user_role"))
 	claims, _ := c.Locals("jwt_claims").(*auth.TokenClaims)
 
-	chatCtx := &ChatContext{
+	return &ChatContext{
 		Conn:          c,
-		UserID:        userID,
-		Role:          role,
+		Ctx:           ctx,
+		Cancel:        cancel,
+		UserID:        extractString(c.Locals("user_id")),
+		Role:          ResolveDatabaseRole(c.Locals("rls_role"), c.Locals("user_role")),
 		Claims:        claims,
 		IPAddress:     c.RemoteAddr().String(),
 		UserAgent:     c.Headers("User-Agent"),
 		Conversations: make(map[string]*ConversationState),
-		Cancel:        cancel,
 	}
+}
 
+// serveConnection reads client messages for as long as the connection lasts.
+//
+// Reading and generating run on separate goroutines. The read loop only
+// reads: it queues messages and start_chat for the turn worker, which runs
+// them one at a time in order, and answers cancel and confirm itself. That
+// is what makes cancellation and a client disconnect visible while a turn is
+// waiting on the provider, and it keeps every write to the socket ordered.
+//
+// serveConnection returns only after the worker has stopped, because the
+// caller reuses the connection object once it does.
+func (h *ChatHandler) serveConnection(c *websocket.Conn, chatCtx *ChatContext) {
 	log.Info().
-		Interface("user_id", userID).
-		Str("role", role).
+		Interface("user_id", chatCtx.UserID).
+		Str("role", chatCtx.Role).
 		Msg("AI WebSocket connection established")
 
-	// Update metrics
 	if h.metrics != nil {
-		h.metrics.UpdateAIWebSocketConnections(1) // Increment - should track actual count
+		h.metrics.UpdateAIWebSocketConnections(1)
 	}
 
+	queue := make(chan *ClientMessage, maxQueuedMessages)
+	workerDone := make(chan struct{})
+	go h.turnWorker(chatCtx, queue, workerDone)
+	stopKeepalive := h.startKeepalive(c, chatCtx)
+	// Stopped in reverse order: pings, then the counter, then the worker.
+	// Cancelling the connection's context stops the worker wherever it is.
 	defer func() {
-		// Cleanup
-		if h.metrics != nil {
-			h.metrics.UpdateAIWebSocketConnections(-1) // Decrement
-		}
-		log.Info().Interface("user_id", userID).Msg("AI WebSocket connection closed")
+		chatCtx.Cancel()
+		<-workerDone
+		log.Info().Interface("user_id", chatCtx.UserID).Msg("AI WebSocket connection closed")
 	}()
-
-	// Message loop
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		default:
+	defer func() {
+		if h.metrics != nil {
+			h.metrics.UpdateAIWebSocketConnections(-1)
 		}
+	}()
+	defer stopKeepalive()
 
+	for {
 		_, msgBytes, err := c.ReadMessage()
 		if err != nil {
-			if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
-				return
+			switch {
+			case isExpectedClose(err):
+			case isPingTimeout(err):
+				log.Info().Interface("user_id", chatCtx.UserID).Msg("AI WebSocket connection closed: the client stopped answering pings")
+			default:
+				log.Error().Err(err).Msg("Error reading WebSocket message")
 			}
-			log.Error().Err(err).Msg("Error reading WebSocket message")
 			return
 		}
 
@@ -366,22 +529,140 @@ func (h *ChatHandler) handleConnection(c *websocket.Conn) {
 			continue
 		}
 
-		// Handle message based on type
 		switch msg.Type {
-		case "start_chat":
-			h.handleStartChat(ctx, chatCtx, &msg)
-		case "message":
-			h.handleMessage(ctx, chatCtx, &msg)
+		case "start_chat", "message":
+			// Same worker, so a chat started while a turn runs waits for it,
+			// and a message sent before its turn ended is not refused.
+			select {
+			case queue <- &msg:
+			case <-chatCtx.Ctx.Done():
+				return
+			}
 		case "cancel":
-			h.handleCancel(chatCtx, &msg)
+			h.handleCancel(chatCtx, &msg, queue)
+		case "confirm":
+			h.handleConfirm(chatCtx, &msg)
 		default:
 			h.sendError(chatCtx, msg.ConversationID, "UNKNOWN_TYPE", "Unknown message type")
 		}
 	}
 }
 
+// isExpectedClose reports whether a read error is the client closing the
+// connection normally, which is not something to log as an error.
+func isExpectedClose(err error) bool {
+	return websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway)
+}
+
+// turnWorker runs queued messages and chat starts one at a time, in order,
+// until the connection's context ends.
+func (h *ChatHandler) turnWorker(chatCtx *ChatContext, queue <-chan *ClientMessage, done chan<- struct{}) {
+	defer close(done)
+	for {
+		var msg *ClientMessage
+		select {
+		case <-chatCtx.Ctx.Done():
+			return
+		case msg = <-queue:
+		}
+
+		switch msg.Type {
+		case "start_chat":
+			h.handleStartChat(chatCtx, msg)
+		case "message":
+			h.runTurn(chatCtx, msg)
+		}
+	}
+}
+
+// runTurn runs one user message with a context of its own, so that cancel
+// stops this turn and nothing else.
+func (h *ChatHandler) runTurn(chatCtx *ChatContext, msg *ClientMessage) {
+	ctx, cancel := context.WithCancel(chatCtx.Ctx)
+	defer cancel()
+
+	turn := &inFlightTurn{conversationID: msg.ConversationID, cancel: cancel, done: make(chan struct{})}
+	chatCtx.setTurn(turn)
+	chatCtx.turnFinished.Store(false)
+	defer func() {
+		chatCtx.setTurn(nil)
+		close(turn.done)
+	}()
+
+	started := time.Now()
+	h.handleTurn(ctx, chatCtx, msg)
+
+	// A cancelled turn ends where it noticed the cancellation. When that is
+	// a provider call returning an error, the handler leaves without a last
+	// event, and the client would be left waiting on an open socket; the
+	// turn is closed here instead. A connection that ended needs no event.
+	if ctx.Err() != nil && chatCtx.Ctx.Err() == nil && !chatCtx.turnFinished.Load() {
+		if h.metrics != nil && chatCtx.ActiveChatbot != nil {
+			h.metrics.RecordAIChatRequest(chatCtx.ActiveChatbot.Name, "cancelled", time.Since(started))
+		}
+		h.send(chatCtx, ServerMessage{Type: "cancelled", ConversationID: msg.ConversationID})
+	}
+}
+
+// handleTurn runs handleMessage and turns a panic in it into an error event.
+// The turn runs on its own goroutine, where a panic would otherwise take the
+// whole server down over one chatbot's bad configuration.
+func (h *ChatHandler) handleTurn(ctx context.Context, chatCtx *ChatContext, msg *ClientMessage) {
+	defer func() {
+		if r := recover(); r != nil {
+			err := fmt.Errorf("chat turn panicked: %v", r)
+			log.Error().Err(err).
+				Str("conversation_id", msg.ConversationID).
+				Bytes("stack", debug.Stack()).
+				Msg("Recovered from a panic in a chat turn")
+			chatCtx.turnFinished.Store(true)
+			h.sendErrorWithDetail(chatCtx, msg.ConversationID, "INTERNAL_ERROR", "The turn failed on the server", err)
+		}
+	}()
+	h.handleMessage(ctx, chatCtx, msg)
+}
+
+// handleCancel handles cancellation of a generation.
+//
+// The turn in flight stops and says so with its own cancelled event once it
+// has; the connection stays open for the next message. Messages of the same
+// conversation still waiting to run are dropped, and so is the rest of the
+// queue when the cancel names no conversation.
+func (h *ChatHandler) handleCancel(chatCtx *ChatContext, msg *ClientMessage, queue chan *ClientMessage) {
+	dropQueued(queue, msg.ConversationID)
+	if chatCtx.cancelTurn(msg.ConversationID) {
+		return
+	}
+	h.send(chatCtx, ServerMessage{Type: "cancelled", ConversationID: msg.ConversationID})
+}
+
+// dropQueued removes queued messages of conversationID (all of them when it
+// is empty). The worker may have taken one meanwhile; that one still runs.
+func dropQueued(queue chan *ClientMessage, conversationID string) {
+	var kept []*ClientMessage
+	for {
+		var msg *ClientMessage
+		select {
+		case msg = <-queue:
+		default:
+			for _, m := range kept {
+				select {
+				case queue <- m:
+				default:
+				}
+			}
+			return
+		}
+		if conversationID != "" && msg.ConversationID != conversationID {
+			kept = append(kept, msg)
+		}
+	}
+}
+
 // handleStartChat handles starting a new chat session
-func (h *ChatHandler) handleStartChat(ctx context.Context, chatCtx *ChatContext, msg *ClientMessage) {
+func (h *ChatHandler) handleStartChat(chatCtx *ChatContext, msg *ClientMessage) {
+	ctx := chatCtx.Ctx
+
 	namespace := msg.Namespace
 	if namespace == "" {
 		namespace = "default"
@@ -467,14 +748,16 @@ func (h *ChatHandler) handleStartChat(ctx context.Context, chatCtx *ChatContext,
 	// Determine user identifier for rate limiting
 	userIdentifier := rateLimitIdentifier(chatCtx)
 
-	// Check per-minute rate limit
-	if !h.limiter.CheckRateLimit(chatbot.ID, userIdentifier, chatbot.RateLimitPerMinute) {
+	// A chatbot's limits count requests, and a request is a user message.
+	// Starting a chat only checks that a message would still be allowed, so
+	// the user learns early that they are out of quota; the message that
+	// follows is the one that is counted (see handleMessage). Counting here
+	// as well charged two requests per question.
+	if !h.limiter.WithinRateLimit(chatbot.ID, userIdentifier, chatbot.RateLimitPerMinute) {
 		h.sendError(chatCtx, "", "RATE_LIMITED", "Rate limit exceeded. Please try again later.")
 		return
 	}
-
-	// Check daily request limit
-	if !h.limiter.CheckDailyRequestLimit(chatbot.ID, userIdentifier, chatbot.DailyRequestLimit) {
+	if !h.limiter.WithinDailyRequestLimit(chatbot.ID, userIdentifier, chatbot.DailyRequestLimit) {
 		h.sendError(chatCtx, "", "DAILY_LIMIT", "Daily request limit exceeded.")
 		return
 	}
@@ -522,31 +805,40 @@ func (h *ChatHandler) handleStartChat(ctx context.Context, chatCtx *ChatContext,
 		Msg("Chat session started")
 }
 
-// handleCancel handles cancellation of a generation
-func (h *ChatHandler) handleCancel(chatCtx *ChatContext, msg *ClientMessage) {
-	// Cancel current generation (if using cancellable context)
-	if chatCtx.Cancel != nil {
-		chatCtx.Cancel()
-	}
-
-	h.send(chatCtx, ServerMessage{
-		Type:           "cancelled",
-		ConversationID: msg.ConversationID,
-	})
-}
-
 // Helper methods
 
 func (h *ChatHandler) send(chatCtx *ChatContext, msg ServerMessage) {
+	if chatCtx == nil || chatCtx.Conn == nil || chatCtx.gone.Load() {
+		return
+	}
 	data, err := json.Marshal(msg)
 	if err != nil {
 		log.Error().Err(err).Msg("Failed to marshal server message")
 		return
 	}
 
-	if err := chatCtx.Conn.WriteMessage(websocket.TextMessage, data); err != nil {
-		log.Error().Err(err).Msg("Failed to send WebSocket message")
+	chatCtx.writeMu.Lock()
+	defer chatCtx.writeMu.Unlock()
+	if chatCtx.gone.Load() { // a write that ran while this one waited for the lock failed
+		return
 	}
+	_ = chatCtx.Conn.SetWriteDeadline(time.Now().Add(writeWait))
+	if err := chatCtx.Conn.WriteMessage(websocket.TextMessage, data); err != nil {
+		// The peer is gone: stop reading (which stops every turn derived
+		// from the connection) and drop what is still being generated.
+		chatCtx.gone.Store(true)
+		log.Error().Err(err).Msg("Failed to send WebSocket message")
+		chatCtx.Cancel()
+		_ = chatCtx.Conn.Close()
+	}
+}
+
+// sendDone sends a turn's last event. runTurn reads the flag to tell a turn
+// that ended from one that was cut short without a last event.
+func (h *ChatHandler) sendDone(chatCtx *ChatContext, msg ServerMessage) {
+	msg.Type = "done"
+	chatCtx.turnFinished.Store(true)
+	h.send(chatCtx, msg)
 }
 
 func (h *ChatHandler) sendError(chatCtx *ChatContext, conversationID, code, message string) {
@@ -602,104 +894,6 @@ func (h *ChatHandler) sendProgress(chatCtx *ChatContext, conversationID, step, m
 		Step:           step,
 		Message:        message,
 	})
-}
-
-func (h *ChatHandler) getProvider(ctx context.Context, chatbot *Chatbot) (Provider, error) {
-	// Check if chatbot has a specific provider configured
-	if chatbot != nil && chatbot.ProviderID != nil && *chatbot.ProviderID != "" {
-		providerID := *chatbot.ProviderID
-
-		// Check cache first
-		h.providersMu.RLock()
-		if provider, ok := h.providers[providerID]; ok {
-			h.providersMu.RUnlock()
-			return provider, nil
-		}
-		h.providersMu.RUnlock()
-
-		// Load chatbot-specific provider from database
-		providerRecord, err := h.storage.GetProvider(ctx, providerID)
-		switch {
-		case err != nil:
-			log.Warn().
-				Err(err).
-				Str("chatbot", chatbot.Name).
-				Str("provider_id", providerID).
-				Msg("Failed to get chatbot's configured provider, falling back to default")
-		case providerRecord == nil:
-			log.Warn().
-				Str("chatbot", chatbot.Name).
-				Str("provider_id", providerID).
-				Msg("Chatbot's configured provider not found, falling back to default")
-		case !providerRecord.Enabled:
-			log.Warn().
-				Str("chatbot", chatbot.Name).
-				Str("provider_id", providerID).
-				Str("provider_name", providerRecord.Name).
-				Msg("Chatbot's configured provider is disabled, falling back to default")
-		default:
-			// Create and cache the chatbot-specific provider
-			return h.createAndCacheProvider(providerRecord)
-		}
-		// Fall through to default provider logic if chatbot's provider is unavailable
-	}
-
-	// Check if we have any cached providers (use as default)
-	h.providersMu.RLock()
-	if len(h.providers) > 0 {
-		for _, p := range h.providers {
-			h.providersMu.RUnlock()
-			return p, nil
-		}
-	}
-	h.providersMu.RUnlock()
-
-	// Load default provider from database
-	providerRecord, err := h.storage.GetDefaultProvider(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	if providerRecord == nil {
-		// Fallback: if there's only one enabled provider, use it
-		allProviders, listErr := h.storage.ListProviders(ctx, true)
-		if listErr == nil && len(allProviders) == 1 {
-			providerRecord = allProviders[0]
-			log.Info().Str("provider", providerRecord.Name).Msg("Using only available provider as default")
-		} else {
-			return nil, fmt.Errorf("no default AI provider configured")
-		}
-	}
-
-	return h.createAndCacheProvider(providerRecord)
-}
-
-// createAndCacheProvider creates a provider from a record and caches it
-func (h *ChatHandler) createAndCacheProvider(providerRecord *ProviderRecord) (Provider, error) {
-	providerConfig := ProviderConfig{
-		Name:        providerRecord.Name,
-		DisplayName: providerRecord.DisplayName,
-		Type:        ProviderType(providerRecord.ProviderType),
-		Config:      providerRecord.Config,
-	}
-
-	if providerRecord.Config != nil {
-		if model, ok := providerRecord.Config["model"]; ok {
-			providerConfig.Model = model
-		}
-	}
-
-	provider, err := NewProvider(providerConfig)
-	if err != nil {
-		return nil, err
-	}
-
-	// Cache provider by ID
-	h.providersMu.Lock()
-	h.providers[providerRecord.ID] = provider
-	h.providersMu.Unlock()
-
-	return provider, nil
 }
 
 // Helper functions

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/google/uuid"
 
 	"github.com/nimbleflux/fluxbase/internal/auth"
 	apperrors "github.com/nimbleflux/fluxbase/internal/errors"
@@ -40,22 +41,13 @@ func (h *UserManagementHandler) ListUsers(c fiber.Ctx) error {
 	offset := fiber.Query[int](c, "offset", 0)
 	userType := c.Query("type", "app")
 
-	tenantID := middleware.GetTenantID(c)
-	tenantSource, _ := c.Locals("tenant_source").(string)
-	isInstanceAdmin, _ := c.Locals("is_instance_admin").(bool)
-	isDefaultTenant, _ := c.Locals("is_default_tenant").(bool)
-
-	if isInstanceAdmin && (tenantSource == "default" || isDefaultTenant) {
-		tenantID = ""
-	}
-
 	limit, offset = NormalizePaginationParams(limit, offset, defaultLimit, maxLimit)
 
 	if err := h.requireService(c); err != nil {
 		return err
 	}
 
-	users, err := h.userMgmtService.ListEnrichedUsers(c.RequestCtx(), userType, tenantID)
+	users, err := h.userMgmtService.ListEnrichedUsers(c.RequestCtx(), userType, userTenantScope(c))
 	if err != nil {
 		return SendInternalError(c, "Failed to list users")
 	}
@@ -103,15 +95,34 @@ func (h *UserManagementHandler) ListUsers(c fiber.Ctx) error {
 	return apperrors.SendPaginated(c, "users", filteredUsers, total, limit, offset)
 }
 
+// userTenantScope is the tenant that user listings and lookups are scoped to:
+// the request's tenant, except for an instance admin working in the default
+// tenant, who sees every user. The lookups themselves run with the service
+// role, so this is what keeps a tenant admin to their own tenant's users.
+func userTenantScope(c fiber.Ctx) string {
+	tenantID := middleware.GetTenantID(c)
+	tenantSource, _ := c.Locals("tenant_source").(string)
+	isInstanceAdmin, _ := c.Locals("is_instance_admin").(bool)
+	isDefaultTenant, _ := c.Locals("is_default_tenant").(bool)
+
+	if isInstanceAdmin && (tenantSource == "default" || isDefaultTenant) {
+		return ""
+	}
+	return tenantID
+}
+
 func (h *UserManagementHandler) GetUserByID(c fiber.Ctx) error {
 	userID := c.Params("id")
 	userType := c.Query("type", "app")
 
+	if err := uuid.Validate(userID); err != nil {
+		return SendBadRequest(c, "User id must be a UUID", "INVALID_USER_ID")
+	}
 	if err := h.requireService(c); err != nil {
 		return err
 	}
 
-	user, err := h.userMgmtService.GetEnrichedUserByID(c.RequestCtx(), userID, userType)
+	user, err := h.userMgmtService.GetEnrichedUserByIDForTenant(c.RequestCtx(), userID, userType, userTenantScope(c))
 	if err != nil {
 		if errors.Is(err, auth.ErrUserNotFound) {
 			return SendNotFound(c, "User not found")

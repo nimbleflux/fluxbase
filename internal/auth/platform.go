@@ -53,6 +53,9 @@ type DashboardAuthService struct {
 	db         *database.Connection
 	jwtManager *JWTManager
 	totpIssuer string // Default TOTP issuer for 2FA
+	// tokenBlacklist is optional: when set, RefreshToken refuses refresh
+	// tokens that were revoked (dashboard logout revokes them).
+	tokenBlacklist *TokenBlacklistService
 }
 
 // NewDashboardAuthService creates a new dashboard authentication service
@@ -62,6 +65,11 @@ func NewDashboardAuthService(db *database.Connection, jwtManager *JWTManager, to
 		jwtManager: jwtManager,
 		totpIssuer: totpIssuer,
 	}
+}
+
+// SetTokenBlacklistService enables refresh-token revocation checking.
+func (s *DashboardAuthService) SetTokenBlacklistService(blacklist *TokenBlacklistService) {
+	s.tokenBlacklist = blacklist
 }
 
 // GetDB returns the database connection
@@ -523,6 +531,24 @@ func (s *DashboardAuthService) RefreshToken(ctx context.Context, refreshToken st
 	}
 	if !validDashboardRoles[claims.Role] {
 		return nil, fmt.Errorf("invalid token: not a dashboard user token")
+	}
+
+	// Refuse a refresh token that was revoked (dashboard logout revokes it).
+	// The refresh flow is otherwise stateless — it consults no session — so
+	// without this check a refresh token kept working after logout until its
+	// own expiry. A failed check only logs: platform access tokens treat an
+	// unverifiable revocation status the same way.
+	if s.tokenBlacklist != nil {
+		issuedAt := time.Time{}
+		if claims.IssuedAt != nil {
+			issuedAt = claims.IssuedAt.Time
+		}
+		revoked, err := s.tokenBlacklist.IsTokenRevoked(ctx, claims.ID, claims.UserID, issuedAt)
+		if err != nil {
+			log.Error().Err(err).Str("jti", claims.ID).Msg("Failed to check refresh token revocation status")
+		} else if revoked {
+			return nil, ErrTokenBlacklisted
+		}
 	}
 
 	// Generate new access token

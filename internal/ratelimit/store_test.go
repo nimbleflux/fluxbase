@@ -317,6 +317,10 @@ func (m *mockErrorStore) Increment(ctx context.Context, key string, expiration t
 	return 0, m.errorToReturn
 }
 
+func (m *mockErrorStore) Add(ctx context.Context, key string, delta int64, expiration time.Duration) (int64, error) {
+	return 0, m.errorToReturn
+}
+
 func (m *mockErrorStore) Reset(ctx context.Context, key string) error {
 	return m.errorToReturn
 }
@@ -628,6 +632,10 @@ func (m *mockIncrementStore) Get(ctx context.Context, key string) (int64, time.T
 }
 
 func (m *mockIncrementStore) Increment(ctx context.Context, key string, expiration time.Duration) (int64, error) {
+	return m.incrementValue, nil
+}
+
+func (m *mockIncrementStore) Add(ctx context.Context, key string, delta int64, expiration time.Duration) (int64, error) {
 	return m.incrementValue, nil
 }
 

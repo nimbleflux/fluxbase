@@ -142,6 +142,30 @@ const { error: resetError } = await client.auth.resetPassword(
 if (resetError) throw resetError;
 ```
 
+By default the email links to `<public base URL>/auth/reset-password?token=<token>`. To send
+the user to your own page, pass `redirectTo` (`resetPasswordForEmail` takes the same option):
+
+```typescript
+await client.auth.sendPasswordReset("user@example.com", {
+  redirectTo: "https://app.example.com/reset-password",
+});
+// The email links to https://app.example.com/reset-password?token=<token>
+```
+
+:::caution[Where a reset link may lead]
+The link carries the token that sets a new password, so its origin has to be one the
+server may send that token to:
+
+- the public base URL (`FLUXBASE_PUBLIC_BASE_URL`, or `FLUXBASE_BASE_URL` when that is unset),
+- any entry of `cors.allowed_origins` (a `*` entry grants nothing here),
+- any entry of `auth.allowed_redirect_origins`.
+
+Anything else is rejected with `400 REDIRECT_URL_NOT_ALLOWED`. The comparison is on the exact
+origin — scheme, host and port — so list each origin your front end is served from.
+`auth.allowed_redirect_origins: ["*"]` restores allowing any origin, which lets anyone have a
+reset link mailed to a host of their choosing.
+:::
+
 ## Magic Links
 
 ```typescript
@@ -221,11 +245,40 @@ if (data) window.location.href = data.url;
 
 ## Anonymous Authentication
 
-Anonymous access uses the `anon` role, activated by making requests with the publishable/anon client key (no user JWT). There is no `signInAnonymously` endpoint — anonymous requests are simply unauthenticated requests scoped by RLS policies written for the `anon` role.
+Two mechanisms, for different needs:
 
-:::note
-Anonymous sessions are not upgraded to authenticated accounts automatically. Users must sign up separately; link any anon-created data via a shared identifier if you need continuity.
-:::
+**Anonymous sign-in** (`signInAnonymously`, Supabase parity) creates a real
+user identity without email or password — useful for guest flows that need RLS-
+scoped storage before the user signs up. The identity carries a synthetic
+email (`anon-…@anonymous.invalid`, cannot receive mail) and the session's JWT
+carries role `authenticated` plus an `is_anonymous` claim (the claim survives
+refreshes; RLS policies can read it from the JWT's `app_metadata.is_anonymous`).
+
+Converting the guest into a permanent account (Supabase parity):
+`updateUser({ email, password })` — the synthetic email is replaced, the
+`is_anonymous` marker is cleared (the claim disappears on the next refresh),
+and the account is verified when the instance does not require email
+verification. Setting only the email keeps the identity anonymous: without a
+password there is no credential upgrade.
+
+```typescript
+const { data, error } = await client.auth.signInAnonymously({
+  data: { guest: true }, // optional user metadata
+});
+
+// Later, upgrade the guest into a real account:
+const { error: convError } = await client.auth.updateUser({
+  email: "guest@example.com",
+  password: "Guest-Passw0rd!",
+});
+```
+
+Disabled with `FLUXBASE_AUTH_ANONYMOUS_SIGNIN_ENABLED=false` (enabled by
+default, like Supabase); the endpoint is rate-limited like signup.
+
+**Key-based anonymous access** is the separate, unauthenticated mechanism:
+requests carrying only the publishable/anon client key run as the `anon` role,
+scoped by RLS policies written for that role. No identity is created.
 
 ## Two-Factor Authentication
 

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+
+	"github.com/rs/zerolog/log"
 )
 
 // SynthesizerAgent merges outputs from multiple specialist agents into one
@@ -73,26 +75,14 @@ func (a *SynthesizerAgent) Run(ctx context.Context, state *State) error {
 		model = override
 	}
 
-	req := &ChatRequest{
-		Messages:    messages,
-		Model:       model,
-		MaxTokens:   chatbot.MaxTokens,
-		Temperature: chatbot.Temperature,
-		Stream:      false,
-	}
+	maxTokens, temperature := resolveGenerationParams(chatbot, provider)
 
-	resp, err := provider.Chat(ctx, req)
+	content, truncated, err := generateFinalAnswer(ctx, a.deps, state, model, maxTokens, temperature, messages, streamFinalAnswer(state, chatbot))
 	if err != nil {
-		return fmt.Errorf("synthesizer: provider call failed: %w", err)
+		return fmt.Errorf("synthesizer: %w", err)
 	}
-	if resp == nil || len(resp.Choices) == 0 {
-		return fmt.Errorf("synthesizer: empty provider response")
-	}
-	if resp.Usage != nil {
-		state.AddUsage(*resp.Usage)
-	}
-
-	state.SetFinalResponse(resp.Choices[0].Message.Content)
+	state.SetFinalTruncated(truncated)
+	state.SetFinalResponse(content)
 	return nil
 }
 
@@ -174,12 +164,120 @@ func (a *VerifierAgent) Run(ctx context.Context, state *State) error {
 	return nil
 }
 
+// Repair rewrites a verified answer that failed. One pass: the model gets
+// the question, the answer, what the verifier found wrong and the tool
+// results, and its rewrite streams to the client — the answer is final at
+// this point, so there is nothing left to wait for. On a repair that fails,
+// the original answer stands and the verdict on done says what did not
+// check out.
+func (a *VerifierAgent) Repair(ctx context.Context, state *State, report *VerifyReport) {
+	chatbot := a.deps.Chatbot
+	if a.deps.Provider == nil || chatbot == nil {
+		return
+	}
+	if a.deps.Sender != nil {
+		a.deps.Sender.SendAgentTransition(ctx, a.deps.ConversationID, AgentTransition{To: "verifier", Reason: "repair"})
+	}
+
+	var issues strings.Builder
+	for _, issue := range report.Issues {
+		issues.WriteString("- ")
+		issues.WriteString(issue)
+		issues.WriteString("\n")
+	}
+	if !report.LanguageOK {
+		fmt.Fprintf(&issues, "- The answer was not written in the user's language (%s). Rewrite it in that language.\n", state.UserLanguage())
+	}
+
+	var toolDump strings.Builder
+	for i, r := range state.ToolResults() {
+		fmt.Fprintf(&toolDump, "### Query %d\nSQL: %s\nSummary: %s\nRows returned: %d\n", i+1, r.Query, r.Summary, r.RowCount)
+		if len(r.Data) > 0 {
+			sample := r.Data
+			if len(sample) > 3 {
+				sample = sample[:3]
+			}
+			sampleJSON, _ := json.Marshal(sample)
+			fmt.Fprintf(&toolDump, "Sample rows: %s\n", string(sampleJSON))
+		}
+	}
+
+	messages := []Message{
+		{Role: RoleSystem, Content: repairSystemPrompt},
+		{
+			Role: RoleUser, Content: fmt.Sprintf(
+				"User question:\n%s\n\nAnswer to correct:\n%s\n\nVerification findings:\n%s\nTool results you must stay grounded in:\n%s\nWrite the corrected answer.",
+				state.UserMessage(), state.FinalResponse(), issues.String(), toolDump.String()),
+		},
+	}
+
+	model := chatbot.Model
+	if override, ok := chatbot.SupervisorAgentModels["verifier"]; ok && override != "" {
+		model = override
+	}
+	maxTokens, temperature := resolveGenerationParams(chatbot, a.deps.Provider)
+
+	// The repair is the last word of the turn: it streams regardless of the
+	// investigative gate, because verification is done.
+	repaired, truncated, err := generateFinalAnswer(ctx, a.deps, state, model, maxTokens, temperature, messages, true)
+	if err != nil {
+		log.Warn().Err(err).
+			Str("conversation_id", a.deps.ConversationID).
+			Msg("Verifier repair pass failed; keeping the original answer")
+		return
+	}
+	if strings.TrimSpace(repaired) == "" {
+		return
+	}
+	report.Repaired = true
+	state.SetFinalTruncated(truncated)
+	state.SetFinalResponse(repaired)
+}
+
+// repairSystemPrompt is the static prompt of the repair pass.
+const repairSystemPrompt = `You are correcting an answer that a verification pass found faulty.
+
+You receive the user's question, the flawed answer, what the verification
+found, and the tool results from the investigation.
+
+Rules:
+1. Fix every listed finding. Do not introduce new facts that are not in the tool results.
+2. Keep the answer in the user's language.
+3. Keep the answer's structure and tone; change only what the findings require.
+4. If the tool results do not support part of the answer, drop that part and say what the data shows.
+5. Output only the corrected answer, no commentary.`
+
 // VerifyReport is the verifier's output, stored in state for the supervisor
 // graph to act on.
 type VerifyReport struct {
 	LanguageOK  bool
 	GroundingOK bool
 	Issues      []string
+	// Repaired is true when a failed verdict led to a repair pass whose
+	// answer replaced the original.
+	Repaired bool
+}
+
+// Summary is the client-facing view of the report, carried on the done
+// event for investigative turns.
+func (r *VerifyReport) Summary() *VerifySummary {
+	if r == nil {
+		return nil
+	}
+	return &VerifySummary{
+		LanguageOK:  r.LanguageOK,
+		GroundingOK: r.GroundingOK,
+		Issues:      r.Issues,
+		Repaired:    r.Repaired,
+	}
+}
+
+// VerifySummary is the done event's view of the verifier's verdict.
+type VerifySummary struct {
+	LanguageOK  bool     `json:"language_ok"`
+	GroundingOK bool     `json:"grounding_ok"`
+	Issues      []string `json:"issues,omitempty"`
+	Repaired    bool     `json:"repaired,omitempty"`
 }
 
 // VerifyReportKey is the state key for the verifier's report.

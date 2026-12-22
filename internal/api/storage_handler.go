@@ -262,6 +262,10 @@ type TransformConfigResponse struct {
 // GetTransformConfig returns the image transformation configuration
 // This is a public endpoint that returns configuration info for the admin dashboard
 func (h *StorageHandler) GetTransformConfig(c fiber.Ctx) error {
+	// Only advertise transforms when this build can actually perform them;
+	// clients use this to decide whether to request resized variants.
+	enabled := storage.VipsAvailable()
+
 	if h.transformConfig == nil {
 		return c.JSON(TransformConfigResponse{
 			Enabled: false,
@@ -269,7 +273,7 @@ func (h *StorageHandler) GetTransformConfig(c fiber.Ctx) error {
 	}
 
 	return c.JSON(TransformConfigResponse{
-		Enabled:        h.transformConfig.Enabled,
+		Enabled:        h.transformConfig.Enabled && enabled,
 		DefaultQuality: h.transformConfig.DefaultQuality,
 		MaxWidth:       h.transformConfig.MaxWidth,
 		MaxHeight:      h.transformConfig.MaxHeight,

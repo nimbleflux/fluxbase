@@ -2985,3 +2985,28 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE tool_integrations TO tenant_servic
 GRANT DELETE, INSERT, MAINTAIN, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON TABLE tool_audit_log TO service_role;
 GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE tool_audit_log TO tenant_service;
 
+
+--
+-- Name: can_access_document(uuid, uuid); Type: PRIVILEGE; Schema: -; Owner: -
+--
+
+-- SECURITY DEFINER functions bypass RLS on tenant-scoped AI data, and EXECUTE
+-- is granted to PUBLIC by default. With no server code calling them, any
+-- authenticated user (chat execute_sql, RPC) could read another tenant's
+-- knowledge-base chunks by id. Restrict to the roles the server uses.
+REVOKE EXECUTE ON FUNCTION can_access_document(p_document_id uuid, p_user_id uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION can_access_document(p_document_id uuid, p_user_id uuid) TO service_role, tenant_service;
+
+--
+-- Name: search_chatbot_knowledge(uuid, vector); Type: PRIVILEGE; Schema: -; Owner: -
+--
+
+REVOKE EXECUTE ON FUNCTION search_chatbot_knowledge(p_chatbot_id uuid, p_query_embedding vector) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION search_chatbot_knowledge(p_chatbot_id uuid, p_query_embedding vector) TO service_role, tenant_service;
+
+--
+-- Name: search_chunks(uuid, vector, integer, double precision); Type: PRIVILEGE; Schema: -; Owner: -
+--
+
+REVOKE EXECUTE ON FUNCTION search_chunks(p_knowledge_base_id uuid, p_query_embedding vector, p_limit integer, p_threshold double precision) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION search_chunks(p_knowledge_base_id uuid, p_query_embedding vector, p_limit integer, p_threshold double precision) TO service_role, tenant_service;

@@ -253,6 +253,10 @@ spec:
               value: {{ .Values.config.auth.magic_link_expiry | quote }}
             - name: FLUXBASE_AUTH_PASSWORD_RESET_EXPIRY
               value: {{ .Values.config.auth.password_reset_expiry | quote }}
+            {{- if .Values.config.auth.allowed_redirect_origins }}
+            - name: FLUXBASE_AUTH_ALLOWED_REDIRECT_ORIGINS
+              value: {{ join "," .Values.config.auth.allowed_redirect_origins | quote }}
+            {{- end }}
             {{- if .Values.config.auth.password_min_length }}
             - name: FLUXBASE_AUTH_PASSWORD_MIN_LENGTH
               value: {{ .Values.config.auth.password_min_length | quote }}
@@ -830,6 +834,14 @@ spec:
             {{- if .Values.config.ai.max_conversation_turns }}
             - name: FLUXBASE_AI_MAX_CONVERSATION_TURNS
               value: {{ .Values.config.ai.max_conversation_turns | quote }}
+            {{- end }}
+            {{- if .Values.config.ai.chat_max_message_size }}
+            - name: FLUXBASE_AI_CHAT_MAX_MESSAGE_SIZE
+              value: {{ .Values.config.ai.chat_max_message_size | quote }}
+            {{- end }}
+            {{- if .Values.config.ai.chat_ping_interval }}
+            - name: FLUXBASE_AI_CHAT_PING_INTERVAL
+              value: {{ .Values.config.ai.chat_ping_interval | quote }}
             {{- end }}
             {{- if .Values.config.ai.provider_type }}
             - name: FLUXBASE_AI_PROVIDER_TYPE

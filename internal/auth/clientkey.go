@@ -55,12 +55,15 @@ type ClientKeyWithPlaintext struct {
 type ClientKeyService struct {
 	db            *database.Connection
 	settingsCache *settings.SettingsCache
+	// lastUsed caps last_used_at writes at one per key per interval.
+	lastUsed *database.WriteThrottle
 }
 
 func NewClientKeyService(db *database.Connection, settingsCache *settings.SettingsCache) *ClientKeyService {
 	return &ClientKeyService{
 		db:            db,
 		settingsCache: settingsCache,
+		lastUsed:      database.NewWriteThrottle(database.LastUsedWriteInterval),
 	}
 }
 
@@ -174,16 +177,20 @@ func (s *ClientKeyService) ValidateClientKey(ctx context.Context, plaintextKey s
 		}
 	}
 
-	// Update last used timestamp
+	// Persist the use at most once per interval per key. This UPDATE used to
+	// run on every request: a round trip and a pool connection on the hot path
+	// for a timestamp that only feeds "last used" displays.
 	now := time.Now()
-	_, err = s.db.Exec(ctx, "UPDATE auth.client_keys SET last_used_at = $1 WHERE id = $2", now, clientKey.ID)
-	if err != nil {
-		// Log but don't fail validation
-		log.Warn().Err(err).Str("client_key_id", clientKey.ID.String()).Msg("Failed to update last_used_at")
-	} else {
-		// Update the struct with the new timestamp
-		clientKey.LastUsedAt = &now
+	keyID := clientKey.ID.String()
+	if s.lastUsed.Allow(keyID) {
+		if _, err := s.db.Exec(ctx, "UPDATE auth.client_keys SET last_used_at = $1 WHERE id = $2", now, clientKey.ID); err != nil {
+			// Log but don't fail validation; the next request retries the write.
+			s.lastUsed.Forget(keyID)
+			log.Warn().Err(err).Str("client_key_id", keyID).Msg("Failed to update last_used_at")
+		}
 	}
+	// Report this request as the latest use whether or not it was persisted.
+	clientKey.LastUsedAt = &now
 
 	return &clientKey, nil
 }

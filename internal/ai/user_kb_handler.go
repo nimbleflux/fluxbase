@@ -24,6 +24,16 @@ func (h *UserKnowledgeBaseHandler) SetReranker(r Reranker) {
 	h.reranker = r
 }
 
+// SetOCRService enables the OCR fallback for image-based PDFs uploaded by end
+// users, matching the admin upload routes. A nil or disabled service leaves
+// the handler text-only.
+func (h *UserKnowledgeBaseHandler) SetOCRService(ocrService *OCRService) {
+	if ocrService == nil || !ocrService.IsEnabled() {
+		return
+	}
+	h.textExtractor = NewTextExtractorWithOCR(ocrService)
+}
+
 // NewUserKnowledgeBaseHandler creates a new user KB handler
 func NewUserKnowledgeBaseHandler(storage *KnowledgeBaseStorage) *UserKnowledgeBaseHandler {
 	return &UserKnowledgeBaseHandler{
@@ -94,7 +104,7 @@ func (h *UserKnowledgeBaseHandler) ListMyKnowledgeBases(c fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{
-		"knowledge_bases": kbs,
+		"knowledge_bases": orEmpty(kbs),
 		"count":           len(kbs),
 	})
 }

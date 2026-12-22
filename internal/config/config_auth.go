@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -23,6 +24,12 @@ type AuthConfig struct {
 	MagicLinkEnabled    bool          `mapstructure:"magic_link_enabled"`
 	TOTPIssuer          string        `mapstructure:"totp_issuer"` // Issuer name displayed in authenticator apps for 2FA (e.g., "MyApp")
 
+	// AllowedRedirectOrigins lists extra origins ("https://app.example.com") that
+	// a password-reset link may point at when a client passes redirect_to. The
+	// public base URL and the CORS allowed origins are always included. A lone
+	// "*" allows any origin, which mails the reset token wherever the caller asks.
+	AllowedRedirectOrigins []string `mapstructure:"allowed_redirect_origins"`
+
 	// OAuth/OIDC provider configuration (unified for all providers)
 	// Well-known providers (google, apple, microsoft) auto-detect issuer URLs
 	// Custom providers require explicit issuer_url (supports base URLs like https://auth.domain.com or full .well-known URLs)
@@ -36,6 +43,11 @@ type AuthConfig struct {
 	// and existing user-created keys are blocked from authenticating.
 	// Default: true
 	AllowUserClientKeys bool `mapstructure:"allow_user_client_keys"`
+
+	// AnonymousSigninEnabled controls POST /auth/signup/anonymous (Supabase
+	// parity: signInAnonymously). Enabled by default, like Supabase; nil means
+	// enabled so a zero-value config matches the shipped default.
+	AnonymousSigninEnabled *bool `mapstructure:"anonymous_signin_enabled"`
 
 	// OAuthStateStorage configures how OAuth state tokens are stored.
 	// "memory" - In-memory storage (default, single-instance only)
@@ -139,6 +151,11 @@ func (ac *AuthConfig) Validate() error {
 	if ac.PasswordResetExpiry <= 0 {
 		return fmt.Errorf("password_reset_expiry must be positive, got: %v", ac.PasswordResetExpiry)
 	}
+	for i, origin := range ac.AllowedRedirectOrigins {
+		if err := validateRedirectOrigin(origin); err != nil {
+			return fmt.Errorf("allowed_redirect_origins[%d]: %w", i, err)
+		}
+	}
 
 	// Validate password settings
 	if ac.PasswordMinLen < 1 {
@@ -167,6 +184,27 @@ func (ac *AuthConfig) Validate() error {
 		providerNames[provider.Name] = true
 	}
 
+	return nil
+}
+
+// IsAnonymousSigninEnabled reports whether anonymous sign-in is on. nil
+// (unset) means enabled.
+func (ac *AuthConfig) IsAnonymousSigninEnabled() bool {
+	return ac.AnonymousSigninEnabled == nil || *ac.AnonymousSigninEnabled
+}
+
+// validateRedirectOrigin checks one entry of allowed_redirect_origins: "*" or an
+// absolute http(s) origin with no path, query, fragment or userinfo.
+func validateRedirectOrigin(origin string) error {
+	origin = strings.TrimSpace(origin)
+	if origin == "" || origin == "*" {
+		return nil
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil ||
+		u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
+		return fmt.Errorf("must be \"*\" or an absolute origin such as https://app.example.com, got %q", origin)
+	}
 	return nil
 }
 

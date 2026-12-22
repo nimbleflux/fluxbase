@@ -157,6 +157,72 @@ func (h *OpenAPIHandler) addAuthEndpoints(spec *OpenAPISpec) {
 		},
 	}
 
+	// POST /api/v1/auth/signup/anonymous (Supabase signInAnonymously parity)
+	spec.Components.Schemas["AnonymousSignUpRequest"] = map[string]interface{}{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]interface{}{
+			"data": map[string]interface{}{
+				"type":                 "object",
+				"additionalProperties": true,
+				"description":          "User metadata to attach to the anonymous identity",
+			},
+		},
+	}
+	spec.Components.Schemas["AnonymousSignUpResponse"] = map[string]interface{}{
+		"type":     "object",
+		"required": []string{"user", "access_token", "refresh_token", "is_anonymous"},
+		"properties": map[string]interface{}{
+			"user":          map[string]string{"$ref": "#/components/schemas/User"},
+			"access_token":  map[string]string{"type": "string"},
+			"refresh_token": map[string]string{"type": "string"},
+			"expires_in":    map[string]string{"type": "integer", "description": "Access token lifetime in seconds"},
+			"is_anonymous":  map[string]interface{}{"type": "boolean", "enum": []interface{}{true}},
+		},
+	}
+	spec.Paths["/api/v1/auth/signup/anonymous"] = OpenAPIPath{
+		"post": OpenAPIOperation{
+			Summary:     "Sign in anonymously",
+			Description: "Create a guest identity with a session and no credentials (Supabase signInAnonymously parity). The access token carries an is_anonymous claim; the identity is converted to a permanent account by updating the user with an email and a password.",
+			OperationID: "auth_signup_anonymous",
+			Tags:        []string{"Authentication"},
+			RequestBody: &OpenAPIRequestBody{
+				Required: false,
+				Content: map[string]OpenAPIMedia{
+					"application/json": {
+						Schema: map[string]string{"$ref": "#/components/schemas/AnonymousSignUpRequest"},
+					},
+				},
+			},
+			Responses: map[string]OpenAPIResponse{
+				"201": {
+					Description: "Anonymous identity created with a session",
+					Content: map[string]OpenAPIMedia{
+						"application/json": {
+							Schema: map[string]string{"$ref": "#/components/schemas/AnonymousSignUpResponse"},
+						},
+					},
+				},
+				"400": {
+					Description: "Invalid request body",
+					Content: map[string]OpenAPIMedia{
+						"application/json": {
+							Schema: map[string]string{"$ref": "#/components/schemas/Error"},
+						},
+					},
+				},
+				"403": {
+					Description: "Anonymous sign-in is disabled on this instance",
+					Content: map[string]OpenAPIMedia{
+						"application/json": {
+							Schema: map[string]string{"$ref": "#/components/schemas/Error"},
+						},
+					},
+				},
+			},
+		},
+	}
+
 	// POST /api/v1/auth/signin
 	spec.Paths["/api/v1/auth/signin"] = OpenAPIPath{
 		"post": OpenAPIOperation{

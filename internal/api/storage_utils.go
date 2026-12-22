@@ -13,6 +13,7 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/nimbleflux/fluxbase/internal/middleware"
+	"github.com/nimbleflux/fluxbase/internal/storage"
 )
 
 // getTenantIDArg returns the tenant_id as an interface{} for SQL parameters.
@@ -177,6 +178,67 @@ func (h *StorageHandler) resolveTenantForObject(ctx context.Context, tx pgx.Tx, 
 	if _, err := tx.Exec(ctx, "SELECT set_config('app.current_tenant_id', $1, true)", *objectTenantID); err != nil {
 		log.Warn().Err(err).Msg("Failed to set tenant context from object")
 	}
+}
+
+// genericContentType is what a provider reports for an object whose content
+// type it does not know (local storage objects written before content types
+// were persisted next to the object).
+const genericContentType = "application/octet-stream"
+
+// canTransformRequest reports whether a download of an object with the given
+// content type should go through the image transformer: transforms must be
+// enabled in configuration and the build must have libvips. Without libvips
+// (lite image, build without the vips tag) the original image is served
+// without attempting a transform that can only fail.
+func (h *StorageHandler) canTransformRequest(contentType string) bool {
+	return h.transformer != nil && storage.VipsAvailable() && storage.CanTransform(contentType)
+}
+
+// isGenericContentType reports whether a content type carries no usable
+// information (empty, or the generic placeholder).
+func isGenericContentType(contentType string) bool {
+	contentType = strings.TrimSpace(strings.SplitN(contentType, ";", 2)[0])
+	return contentType == "" || strings.EqualFold(contentType, genericContentType)
+}
+
+// effectiveObjectContentType returns the content type to serve an object with.
+// A specific provider-reported type wins; when the provider only knows the
+// generic type, the MIME type recorded on the object row is used instead, so
+// the object is served with the right type and image transforms are applied.
+func effectiveObjectContentType(providerType, recordedMimeType string) string {
+	if !isGenericContentType(providerType) {
+		return strings.TrimSpace(strings.SplitN(providerType, ";", 2)[0])
+	}
+	if !isGenericContentType(recordedMimeType) {
+		return recordedMimeType
+	}
+	return providerType
+}
+
+// lookupObjectMimeType returns the MIME type recorded for an object, or "" when
+// it cannot be read. Best-effort and read-only. The signed-URL download path is
+// authorized by the token rather than by RLS, so this reads the row the same way
+// resolveTenantForObject does (pool user, before SET LOCAL ROLE).
+func (h *StorageHandler) lookupObjectMimeType(c fiber.Ctx, bucket, key string) string {
+	pool := h.getPool(c)
+	if pool == nil {
+		return ""
+	}
+	ctx := c.RequestCtx()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var mimeType string
+	if err := tx.QueryRow(ctx, `
+		SELECT mime_type FROM storage.objects
+		WHERE bucket_id = $1 AND path = $2
+	`, bucket, key).Scan(&mimeType); err != nil {
+		return ""
+	}
+	return mimeType
 }
 
 // sanitizeFilename sanitizes uploaded filenames to prevent path traversal and control characters

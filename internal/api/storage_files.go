@@ -276,6 +276,10 @@ func (h *StorageHandler) DownloadFile(c fiber.Ctx) error {
 		return SendInternalError(c, "failed to download file")
 	}
 
+	// The provider reports a generic type for objects whose content type was not
+	// persisted; the MIME type recorded at upload time is authoritative for those.
+	object.ContentType = effectiveObjectContentType(object.ContentType, mimeType)
+
 	// Parse transform options from query parameters
 	transformOpts := storage.ParseTransformOptions(
 		fiber.Query[int](c, "w", fiber.Query[int](c, "width", 0)),
@@ -290,7 +294,7 @@ func (h *StorageHandler) DownloadFile(c fiber.Ctx) error {
 	responseContentType := object.ContentType
 	responseSize := object.Size
 
-	if transformOpts != nil && h.transformer != nil && storage.CanTransform(object.ContentType) {
+	if transformOpts != nil && h.canTransformRequest(object.ContentType) {
 		// Check rate limit for transforms
 		limiterKey := c.IP() + ":" + getUserID(c)
 		if limiter := h.getTransformLimiter(limiterKey); limiter != nil && !limiter.Allow() {
@@ -365,7 +369,7 @@ sendResponse:
 	c.Set("Accept-Ranges", "bytes")
 
 	// Disable range requests for transformed images (size is different)
-	if transformOpts != nil && h.transformer != nil && storage.CanTransform(object.ContentType) {
+	if transformOpts != nil && h.canTransformRequest(object.ContentType) {
 		c.Set("Accept-Ranges", "none")
 	} else {
 		// Handle range request response for non-transformed images
@@ -655,7 +659,8 @@ func (h *StorageHandler) ListFiles(c fiber.Ctx) error {
 		UpdatedAt time.Time              `json:"updated_at"`
 	}
 
-	var objects []StorageObject
+	// An empty bucket lists [], not null: clients iterate it.
+	objects := make([]StorageObject, 0)
 	var prefixes []string
 
 	if delimiter != "" {

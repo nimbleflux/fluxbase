@@ -59,6 +59,17 @@ func (s *KnowledgeBaseStorage) CreateKnowledgeBase(ctx context.Context, kb *Know
 	})
 }
 
+// kbQuotaColumns are the per-KB quota limits. Every query that loads a
+// KnowledgeBase must select them (and scan them in the same order, see
+// quotaScanTargets): CheckKBQuota reads these fields, and a zero limit rejects
+// every document added to the knowledge base.
+const kbQuotaColumns = `quota_max_documents, quota_max_chunks, quota_max_storage_bytes`
+
+// quotaScanTargets scans kbQuotaColumns, in order.
+func (kb *KnowledgeBase) quotaScanTargets() []any {
+	return []any{&kb.QuotaMaxDocuments, &kb.QuotaMaxChunks, &kb.QuotaMaxStorageBytes}
+}
+
 // GetKnowledgeBase retrieves a knowledge base by ID
 func (s *KnowledgeBaseStorage) GetKnowledgeBase(ctx context.Context, id string) (*KnowledgeBase, error) {
 	tenantID := database.TenantFromContext(ctx)
@@ -71,13 +82,14 @@ func (s *KnowledgeBaseStorage) GetKnowledgeBase(ctx context.Context, id string) 
 				enabled, document_count, total_chunks,
 				source, created_by, created_at, updated_at,
 				visibility, owner_id, entity_extraction_enabled,
-				COALESCE(entity_extraction_strategy, ''), rerank_enabled
+				COALESCE(entity_extraction_strategy, ''), rerank_enabled,
+				` + kbQuotaColumns + `
 			FROM ai.knowledge_bases
 			WHERE id = $1
 			  AND (tenant_id = $2 OR ($2 IS NULL AND tenant_id IS NULL))
 		`
 
-		return tx.QueryRow(ctx, query, id, database.TenantOrNil(tenantID)).Scan(
+		return tx.QueryRow(ctx, query, id, database.TenantOrNil(tenantID)).Scan(append([]any{
 			&kb.ID, &kb.Name, &kb.Namespace, &kb.Description,
 			&kb.EmbeddingModel, &kb.EmbeddingDimensions,
 			&kb.ChunkSize, &kb.ChunkOverlap, &kb.ChunkStrategy,
@@ -85,7 +97,7 @@ func (s *KnowledgeBaseStorage) GetKnowledgeBase(ctx context.Context, id string) 
 			&kb.Source, &kb.CreatedBy, &kb.CreatedAt, &kb.UpdatedAt,
 			&kb.Visibility, &kb.OwnerID, &kb.EntityExtractionEnabled,
 			&kb.EntityExtractionStrategy, &kb.RerankEnabled,
-		)
+		}, kb.quotaScanTargets()...)...)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -108,13 +120,14 @@ func (s *KnowledgeBaseStorage) GetKnowledgeBaseByName(ctx context.Context, name,
 				enabled, document_count, total_chunks,
 				source, created_by, created_at, updated_at, visibility,
 				entity_extraction_enabled,
-				COALESCE(entity_extraction_strategy, ''), rerank_enabled
+				COALESCE(entity_extraction_strategy, ''), rerank_enabled,
+				` + kbQuotaColumns + `
 			FROM ai.knowledge_bases
 			WHERE name = $1 AND namespace = $2
 			  AND (tenant_id = $3 OR ($3 IS NULL AND tenant_id IS NULL))
 		`
 
-		return tx.QueryRow(ctx, query, name, namespace, database.TenantOrNil(tenantID)).Scan(
+		return tx.QueryRow(ctx, query, name, namespace, database.TenantOrNil(tenantID)).Scan(append([]any{
 			&kb.ID, &kb.Name, &kb.Namespace, &kb.Description,
 			&kb.EmbeddingModel, &kb.EmbeddingDimensions,
 			&kb.ChunkSize, &kb.ChunkOverlap, &kb.ChunkStrategy,
@@ -122,7 +135,7 @@ func (s *KnowledgeBaseStorage) GetKnowledgeBaseByName(ctx context.Context, name,
 			&kb.Source, &kb.CreatedBy, &kb.CreatedAt, &kb.UpdatedAt, &kb.Visibility,
 			&kb.EntityExtractionEnabled,
 			&kb.EntityExtractionStrategy, &kb.RerankEnabled,
-		)
+		}, kb.quotaScanTargets()...)...)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -145,7 +158,8 @@ func (s *KnowledgeBaseStorage) ListKnowledgeBases(ctx context.Context, namespace
 				enabled, document_count, total_chunks,
 				source, created_by, created_at, updated_at,
 				entity_extraction_enabled,
-				COALESCE(entity_extraction_strategy, ''), rerank_enabled
+				COALESCE(entity_extraction_strategy, ''), rerank_enabled,
+				` + kbQuotaColumns + `
 			FROM ai.knowledge_bases
 			WHERE (tenant_id = $1 OR ($1 IS NULL AND tenant_id IS NULL))
 			  AND ($2 = '' OR namespace = $2)
@@ -161,7 +175,7 @@ func (s *KnowledgeBaseStorage) ListKnowledgeBases(ctx context.Context, namespace
 
 		for rows.Next() {
 			var kb KnowledgeBase
-			if err := rows.Scan(
+			if err := rows.Scan(append([]any{
 				&kb.ID, &kb.Name, &kb.Namespace, &kb.Description,
 				&kb.EmbeddingModel, &kb.EmbeddingDimensions,
 				&kb.ChunkSize, &kb.ChunkOverlap, &kb.ChunkStrategy,
@@ -169,7 +183,7 @@ func (s *KnowledgeBaseStorage) ListKnowledgeBases(ctx context.Context, namespace
 				&kb.Source, &kb.CreatedBy, &kb.CreatedAt, &kb.UpdatedAt,
 				&kb.EntityExtractionEnabled,
 				&kb.EntityExtractionStrategy, &kb.RerankEnabled,
-			); err != nil {
+			}, kb.quotaScanTargets()...)...); err != nil {
 				log.Warn().Err(err).Msg("Failed to scan knowledge base row")
 				continue
 			}

@@ -62,7 +62,7 @@ func (a *KBAgent) Run(ctx context.Context, state *State) error {
 	}
 
 	messages := SpecialistSystemMessages(chatbot, systemPrompt, dynamicContext)
-	messages = append(messages, tailMessages(state.ConversationHistory(), 4)...)
+	messages = append(messages, historyWindow(state.ConversationHistory())...)
 	messages = append(messages, Message{Role: RoleUser, Content: userMsg})
 
 	model := chatbot.Model
@@ -75,26 +75,13 @@ func (a *KBAgent) Run(ctx context.Context, state *State) error {
 	// synthesis is engaged. If this is the only agent on the route and
 	// synthesis was skipped, the chat_handler_message.go path emits the
 	// final response in one shot.
-	req := &ChatRequest{
-		Messages:    messages,
-		Model:       model,
-		MaxTokens:   chatbot.MaxTokens,
-		Temperature: chatbot.Temperature,
-		Stream:      false,
-	}
+	maxTokens, temperature := resolveGenerationParams(chatbot, provider)
 
-	resp, err := provider.Chat(ctx, req)
+	content, truncated, err := generateFinalAnswer(ctx, a.deps, state, model, maxTokens, temperature, messages, streamFinalAnswer(state, chatbot))
 	if err != nil {
-		return fmt.Errorf("kb agent: provider call failed: %w", err)
+		return fmt.Errorf("kb agent: %w", err)
 	}
-	if resp == nil || len(resp.Choices) == 0 {
-		return fmt.Errorf("kb agent: empty provider response")
-	}
-	if resp.Usage != nil {
-		state.AddUsage(*resp.Usage)
-	}
-
-	content := resp.Choices[0].Message.Content
+	state.SetFinalTruncated(truncated)
 	state.AppendAgentOutput("kb", content)
 	state.SetFinalResponse(content)
 	return nil
@@ -135,7 +122,7 @@ func (a *ActionAgent) Run(ctx context.Context, state *State) error {
 
 	userMsg := state.UserMessage()
 	messages := SpecialistSystemMessages(chatbot, systemPrompt, dynamicContext)
-	messages = append(messages, tailMessages(state.ConversationHistory(), 4)...)
+	messages = append(messages, historyWindow(state.ConversationHistory())...)
 	messages = append(messages, Message{Role: RoleUser, Content: userMsg})
 
 	// Get available MCP tools, filtered to action-oriented ones
@@ -158,6 +145,8 @@ func (a *ActionAgent) Run(ctx context.Context, state *State) error {
 		model = override
 	}
 
+	maxTokens, temperature := resolveGenerationParams(chatbot, provider)
+
 	var finalContent string
 	for iter := 0; iter < maxIters; iter++ {
 		if ctx.Err() != nil {
@@ -167,8 +156,8 @@ func (a *ActionAgent) Run(ctx context.Context, state *State) error {
 		req := &ChatRequest{
 			Messages:    messages,
 			Model:       model,
-			MaxTokens:   chatbot.MaxTokens,
-			Temperature: chatbot.Temperature,
+			MaxTokens:   maxTokens,
+			Temperature: temperature,
 			Tools:       tools,
 			Stream:      false,
 		}
@@ -212,7 +201,7 @@ func (a *ActionAgent) Run(ctx context.Context, state *State) error {
 					ToolArgs: json.RawMessage(tc.Function.Arguments),
 				})
 			}
-			resultStr := a.executeActionTool(ctx, tc, chatbot)
+			resultStr := a.executeActionTool(ctx, tc, chatbot, msg.Content)
 			// Short tool_result summary in the thought stream.
 			if a.deps.Sender != nil {
 				summary := resultStr
@@ -277,6 +266,26 @@ func (a *ActionAgent) buildToolList(chatbot *Chatbot) []Tool {
 	return out
 }
 
+// hasActionTools reports whether the chatbot's MCP tool list contains
+// anything the action agent could execute. Without this, the supervisor
+// advertised "action" to chatbots whose MCP tools are read-only, and routed
+// mutations to an agent with no tools.
+func hasActionTools(chatbot *Chatbot) bool {
+	if !chatbot.HasMCPTools() {
+		return false
+	}
+	mcpDefs := chatbot.MCPTools
+	for _, name := range mcpDefs {
+		if isCustomToolName(name) {
+			return true
+		}
+		if info, ok := MCPToolInfoMap[name]; ok && info.Category == MCPToolCategoryExecution {
+			return true
+		}
+	}
+	return false
+}
+
 // isCustomToolName reports whether a tool name refers to a user-defined custom
 // tool (prefix "custom:" per internal/mcp/custom/handler.go's Name()).
 func isCustomToolName(name string) bool {
@@ -290,11 +299,32 @@ func isCustomToolName(name string) bool {
 // (which is always populated when running under the WS handler). The
 // nil-safe fallback in ChatbotAuthContext covers tests that don't construct
 // a full ChatContext, but production paths must populate it.
-func (a *ActionAgent) executeActionTool(ctx context.Context, tc ToolCall, chatbot *Chatbot) string {
+func (a *ActionAgent) executeActionTool(ctx context.Context, tc ToolCall, chatbot *Chatbot, reason string) string {
 	var args map[string]any
 	if err := parseJSONArgs(tc.Function.Arguments, &args); err != nil {
 		return fmt.Sprintf("Error: failed to parse tool arguments: %v", err)
 	}
+
+	// Chatbots that opted in (@fluxbase:confirm-actions) wait for the
+	// user's answer before a write runs. A turn with no one to ask refuses
+	// the tool rather than executing it silently.
+	if chatbot.ConfirmActions {
+		decision := ConfirmationDecision{Reason: "no handler"}
+		if a.deps.Confirmer != nil {
+			decision = a.deps.Confirmer(ctx, ConfirmationRequest{
+				ConversationID: a.deps.ConversationID,
+				Agent:          "action",
+				ToolName:       tc.Function.Name,
+				ToolArgs:       json.RawMessage(tc.Function.Arguments),
+				Reason:         reason,
+			})
+		}
+		if !decision.Approved {
+			return fmt.Sprintf("The user did not approve this action (%s). It was not performed; do not retry it. Tell the user the action was not carried out.",
+				decision.Reason)
+		}
+	}
+
 	if a.deps.Sender != nil {
 		a.deps.Sender.SendProgress(ctx, a.deps.ConversationID, "executing", fmt.Sprintf("Executing %s...", tc.Function.Name))
 	}
@@ -338,7 +368,7 @@ func (a *ChatAgent) Run(ctx context.Context, state *State) error {
 
 	userMsg := state.UserMessage()
 	messages := SpecialistSystemMessages(chatbot, systemPrompt, dynamicContext)
-	messages = append(messages, tailMessages(state.ConversationHistory(), 4)...)
+	messages = append(messages, historyWindow(state.ConversationHistory())...)
 	messages = append(messages, Message{Role: RoleUser, Content: userMsg})
 
 	model := chatbot.Model
@@ -346,29 +376,102 @@ func (a *ChatAgent) Run(ctx context.Context, state *State) error {
 		model = override
 	}
 
-	req := &ChatRequest{
-		Messages:    messages,
-		Model:       model,
-		MaxTokens:   512, // chat responses should be short
-		Temperature: chatbot.Temperature,
-		Stream:      false,
-	}
+	maxTokens, temperature := resolveGenerationParams(chatbot, provider)
 
-	resp, err := provider.Chat(ctx, req)
+	content, truncated, err := generateFinalAnswer(ctx, a.deps, state, model, maxTokens, temperature, messages, streamFinalAnswer(state, chatbot))
 	if err != nil {
-		return fmt.Errorf("chat agent: provider call failed: %w", err)
+		return fmt.Errorf("chat agent: %w", err)
 	}
-	if resp == nil || len(resp.Choices) == 0 {
-		return fmt.Errorf("chat agent: empty provider response")
-	}
-	if resp.Usage != nil {
-		state.AddUsage(*resp.Usage)
-	}
-
-	content := resp.Choices[0].Message.Content
+	state.SetFinalTruncated(truncated)
 	state.AppendAgentOutput("chat", content)
 	state.SetFinalResponse(content)
 	return nil
+}
+
+// generateFinalAnswer runs one specialist's answer-producing model call.
+//
+// When the caller passes allowStream (the @fluxbase:stream gate, plus the
+// verifier's repair pass) the call streams and each delta goes to the client
+// as it arrives, which is most of the wait between question and answer. The
+// full text still lands in state for the conversation, the verifier and the
+// response cache. On a stream that fails before its first delta, the call
+// falls back to a non-streaming one; after that, the error goes up and the
+// turn sends content_reset before anything else is generated.
+func generateFinalAnswer(ctx context.Context, deps *AgentDeps, state *State, model string, maxTokens int, temperature float64, messages []Message, allowStream bool) (string, bool, error) {
+	provider := deps.Provider
+	req := &ChatRequest{
+		Messages:    messages,
+		Model:       model,
+		MaxTokens:   maxTokens,
+		Temperature: temperature,
+	}
+
+	if !allowStream {
+		resp, err := provider.Chat(ctx, req)
+		if err != nil {
+			return "", false, err
+		}
+		if resp == nil || len(resp.Choices) == 0 {
+			return "", false, fmt.Errorf("empty provider response")
+		}
+		if resp.Usage != nil {
+			state.AddUsage(*resp.Usage)
+		}
+		choice := resp.Choices[0]
+		return choice.Message.Content, choice.FinishReason == "length", nil
+	}
+
+	var full strings.Builder
+	sent := false
+	truncated := false
+	err := provider.ChatStream(ctx, req, func(event StreamEvent) error {
+		switch event.Type {
+		case "content":
+			full.WriteString(event.Delta)
+			sent = true
+			// Mark delivered on the first delta: from here the client has
+			// answer text, and anything generated after a failure must be
+			// preceded by content_reset.
+			state.SetFinalStreamed(true)
+			if deps.Sender != nil {
+				deps.Sender.SendContent(ctx, deps.ConversationID, event.Delta)
+			}
+		case "done":
+			if event.FinishReason == "length" {
+				truncated = true
+			}
+			if event.Usage != nil {
+				state.AddUsage(*event.Usage)
+			}
+		}
+		return nil
+	})
+	if err != nil && !sent {
+		// Nothing reached the client: try a whole-answer call.
+		resp, chatErr := provider.Chat(ctx, req)
+		if chatErr != nil {
+			return "", false, err
+		}
+		if resp == nil || len(resp.Choices) == 0 {
+			return "", false, err
+		}
+		if resp.Usage != nil {
+			state.AddUsage(*resp.Usage)
+		}
+		choice := resp.Choices[0]
+		if deps.Sender != nil {
+			deps.Sender.SendContent(ctx, deps.ConversationID, choice.Message.Content)
+		}
+		// The client has the answer now, as one delta.
+		state.SetFinalStreamed(true)
+		return choice.Message.Content, choice.FinishReason == "length", nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+
+	state.SetFinalStreamed(true)
+	return full.String(), truncated, nil
 }
 
 // parseJSONArgs unmarshals argsJSON into out. Returns error on failure.

@@ -134,7 +134,7 @@ func (h *Handler) ListChatbots(c fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{
-		"chatbots": summaries,
+		"chatbots": orEmpty(summaries),
 		"count":    len(summaries),
 	})
 }
@@ -822,7 +822,7 @@ func (h *Handler) ListPublicChatbots(c fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{
-		"chatbots": publicChatbots,
+		"chatbots": orEmpty(publicChatbots),
 		"count":    len(publicChatbots),
 	})
 }

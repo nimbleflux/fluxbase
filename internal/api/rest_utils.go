@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
@@ -107,10 +108,46 @@ func (h *RESTHandler) getConflictTargetUnquoted(table database.TableInfo) []stri
 
 // isInConflictTarget checks if a column is part of the conflict target columns
 func (h *RESTHandler) isInConflictTarget(column string, conflictTargetColumns []string) bool {
+	return isConflictTargetColumn(column, conflictTargetColumns)
+}
+
+func isConflictTargetColumn(column string, conflictTargetColumns []string) bool {
 	for _, target := range conflictTargetColumns {
 		if target == column {
 			return true
 		}
 	}
 	return false
+}
+
+// upsertSetClauses builds the SET list of an upsert's ON CONFLICT DO UPDATE.
+//
+// By default (PostgREST's merge-duplicates) every column outside the conflict
+// target is written: a provided column takes the payload's value and a missing
+// one is set to NULL. With missing=default only the provided columns are
+// written and the others keep their values.
+//
+// Generated columns (GENERATED ALWAYS AS ... STORED) are never written either
+// way: PostgreSQL rejects any value for them, including NULL, so without this
+// a table that has one could not be upserted into at all.
+func upsertSetClauses(table database.TableInfo, provided, conflictTargetColumns []string, keepMissingValues bool) []string {
+	providedSet := make(map[string]bool, len(provided))
+	for _, col := range provided {
+		providedSet[col] = true
+	}
+
+	var clauses []string
+	for _, col := range table.Columns {
+		if col.IsGenerated || isConflictTargetColumn(col.Name, conflictTargetColumns) {
+			continue
+		}
+		quoted := quoteIdentifier(col.Name)
+		switch {
+		case providedSet[col.Name]:
+			clauses = append(clauses, fmt.Sprintf("%s = EXCLUDED.%s", quoted, quoted))
+		case !keepMissingValues:
+			clauses = append(clauses, fmt.Sprintf("%s = NULL", quoted))
+		}
+	}
+	return clauses
 }

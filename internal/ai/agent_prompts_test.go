@@ -9,7 +9,7 @@ import (
 func TestBuildSupervisorPrompt_WebSearchEnabled(t *testing.T) {
 	t.Run("web-enabled chatbot gets web-available suffix", func(t *testing.T) {
 		c := &Chatbot{WebSearchEnabled: true}
-		got := BuildSupervisorPrompt(c)
+		got := BuildSupervisorPrompt(c, capabilitySet(c, nil))
 
 		// Static prompt is always present
 		if !strings.Contains(got, "Available specialist agents") {
@@ -29,7 +29,8 @@ func TestBuildSupervisorPrompt_WebSearchEnabled(t *testing.T) {
 		// search enabled. The static suffix must not claim unconditional
 		// availability, or it contradicts the dynamic "Agents NOT available
 		// on this page" line and the model picks one at random.
-		got := BuildSupervisorPrompt(&Chatbot{WebSearchEnabled: true})
+		webBot := &Chatbot{WebSearchEnabled: true}
+		got := BuildSupervisorPrompt(webBot, capabilitySet(webBot, nil))
 
 		if strings.Contains(got, "available RIGHT NOW") {
 			t.Error("suffix must not claim web is available RIGHT NOW; a page profile can exclude it")
@@ -41,7 +42,7 @@ func TestBuildSupervisorPrompt_WebSearchEnabled(t *testing.T) {
 
 	t.Run("web-disabled chatbot does NOT get suffix", func(t *testing.T) {
 		c := &Chatbot{WebSearchEnabled: false}
-		got := BuildSupervisorPrompt(c)
+		got := BuildSupervisorPrompt(c, capabilitySet(c, nil))
 
 		if strings.Contains(got, "web search IS ENABLED") {
 			t.Error("web suffix should NOT be appended when WebSearchEnabled=false")
@@ -53,7 +54,7 @@ func TestBuildSupervisorPrompt_WebSearchEnabled(t *testing.T) {
 	})
 
 	t.Run("nil chatbot falls back to static prompt", func(t *testing.T) {
-		got := BuildSupervisorPrompt(nil)
+		got := BuildSupervisorPrompt(nil, capabilitySet(nil, nil))
 
 		if strings.Contains(got, "web search IS ENABLED") {
 			t.Error("nil chatbot should not get web suffix")
@@ -67,13 +68,13 @@ func TestBuildSupervisorPrompt_WebSearchEnabled(t *testing.T) {
 		// Same input -> same output, byte for byte
 		c1 := &Chatbot{WebSearchEnabled: true}
 		c2 := &Chatbot{WebSearchEnabled: true}
-		if BuildSupervisorPrompt(c1) != BuildSupervisorPrompt(c2) {
+		if BuildSupervisorPrompt(c1, capabilitySet(c1, nil)) != BuildSupervisorPrompt(c2, capabilitySet(c2, nil)) {
 			t.Error("prompt differs between identical chatbot configs — breaks provider caching")
 		}
 
 		d1 := &Chatbot{WebSearchEnabled: false}
 		d2 := &Chatbot{WebSearchEnabled: false}
-		if BuildSupervisorPrompt(d1) != BuildSupervisorPrompt(d2) {
+		if BuildSupervisorPrompt(d1, capabilitySet(d1, nil)) != BuildSupervisorPrompt(d2, capabilitySet(d2, nil)) {
 			t.Error("prompt differs between identical chatbot configs — breaks provider caching")
 		}
 	})
@@ -85,7 +86,7 @@ func TestBuildSupervisorPrompt_SupervisorWebTriggers(t *testing.T) {
 			WebSearchEnabled:      true,
 			SupervisorWebTriggers: []string{"this weekend", "next weekend", "what's happening"},
 		}
-		got := BuildSupervisorPrompt(c)
+		got := BuildSupervisorPrompt(c, capabilitySet(c, nil))
 
 		if !strings.Contains(got, "CHATBOT-SPECIFIC WEB ROUTING TRIGGERS") {
 			t.Error("expected chatbot-specific triggers section heading")
@@ -109,7 +110,7 @@ func TestBuildSupervisorPrompt_SupervisorWebTriggers(t *testing.T) {
 
 	t.Run("triggers absent -> no chatbot-specific section", func(t *testing.T) {
 		c := &Chatbot{WebSearchEnabled: true} // no triggers
-		got := BuildSupervisorPrompt(c)
+		got := BuildSupervisorPrompt(c, capabilitySet(c, nil))
 
 		if strings.Contains(got, "CHATBOT-SPECIFIC WEB ROUTING TRIGGERS") {
 			t.Error("triggers section should not appear when SupervisorWebTriggers is empty")
@@ -128,7 +129,7 @@ func TestBuildSupervisorPrompt_SupervisorWebTriggers(t *testing.T) {
 			WebSearchEnabled:      false,
 			SupervisorWebTriggers: []string{"this weekend"},
 		}
-		got := BuildSupervisorPrompt(c)
+		got := BuildSupervisorPrompt(c, capabilitySet(c, nil))
 
 		if strings.Contains(got, "CHATBOT-SPECIFIC WEB ROUTING TRIGGERS") {
 			t.Error("triggers must not surface when WebSearchEnabled=false")
@@ -147,7 +148,7 @@ func TestBuildSupervisorPrompt_SupervisorWebTriggers(t *testing.T) {
 			WebSearchEnabled:      true,
 			SupervisorWebTriggers: []string{"a", "b"},
 		}
-		if BuildSupervisorPrompt(c1) != BuildSupervisorPrompt(c2) {
+		if BuildSupervisorPrompt(c1, capabilitySet(c1, nil)) != BuildSupervisorPrompt(c2, capabilitySet(c2, nil)) {
 			t.Error("prompt differs between identical chatbot configs — breaks provider caching")
 		}
 	})

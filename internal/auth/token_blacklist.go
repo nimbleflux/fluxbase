@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/rs/zerolog/log"
 
 	"github.com/nimbleflux/fluxbase/internal/database"
@@ -52,17 +53,32 @@ func (r *TokenBlacklistRepository) Add(ctx context.Context, jti string, revokedB
 	}
 	logEvent.Msg("Blacklisting token")
 
-	return database.WrapWithServiceRole(ctx, r.db, func(tx pgx.Tx) error {
-		_, err := tx.Exec(
-			ctx, query,
-			uuid.New().String(),
-			jti,
-			revokedBy,
-			reason,
-			expiresAt,
-		)
-		return err
-	})
+	exec := func(revokedBy *string) error {
+		return database.WrapWithServiceRole(ctx, r.db, func(tx pgx.Tx) error {
+			_, err := tx.Exec(
+				ctx, query,
+				uuid.New().String(),
+				jti,
+				revokedBy,
+				reason,
+				expiresAt,
+			)
+			return err
+		})
+	}
+
+	err := exec(revokedBy)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+		// revoked_by references auth.users, but dashboard tokens are owned by
+		// platform.users rows. The JTI is what revocation checks match, so
+		// keep the entry and leave the owner unset — dropping it here made
+		// logout and password-change revocation silently ineffective for
+		// every dashboard token. The retry needs its own transaction: the
+		// first failure aborted the one above.
+		err = exec(nil)
+	}
+	return err
 }
 
 // IsBlacklisted checks if a token JTI is in the blacklist

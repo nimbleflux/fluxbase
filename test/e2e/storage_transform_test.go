@@ -132,7 +132,10 @@ func TestStorageTransform_GetConfig(t *testing.T) {
 	var result map[string]interface{}
 	resp.JSON(&result)
 
-	assert.True(t, result["enabled"].(bool), "transforms should be enabled")
+	// Advertised only when the configuration asks for it and this build has
+	// libvips; the test binary usually carries no vips build tag.
+	assert.Equal(t, storage.VipsAvailable(), result["enabled"],
+		"transforms must be advertised only when this build can perform them")
 	assert.Equal(t, float64(80), result["default_quality"], "default quality should be 80")
 	assert.Equal(t, float64(4096), result["max_width"], "max width should be 4096")
 	assert.Equal(t, float64(4096), result["max_height"], "max height should be 4096")
@@ -418,17 +421,20 @@ func TestStorageTransform_DownloadWithQueryParams(t *testing.T) {
 
 	// Test download without transform params
 	t.Run("without transform", func(t *testing.T) {
-		resp := tc.NewRequest("GET", "/api/v1/storage/"+bucketName+"/"+fileName).
-			WithServiceKey(tc.ServiceKey).
-			Send()
+		req := httptest.NewRequest("GET", "/api/v1/storage/"+bucketName+"/"+fileName, nil)
+		req.Header.Set("X-Service-Key", tc.ServiceKey)
 
-		if resp.Status() == fiber.StatusOK {
-			body := resp.Body()
-			assert.NotEmpty(t, body)
-			t.Log("Download without transform succeeded")
-		} else {
-			t.Logf("Download status: %d", resp.Status())
-		}
+		resp, err := tc.App.Test(req)
+		require.NoError(t, err)
+		require.Equal(t, fiber.StatusOK, resp.StatusCode)
+
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		assert.Equal(t, pngData, body, "download must return the uploaded bytes")
+
+		// Regression: local storage used to report application/octet-stream for
+		// objects uploaded without custom metadata.
+		assert.Equal(t, "image/png", resp.Header.Get("Content-Type"), "download must use the recorded MIME type")
 	})
 
 	// Test download with width param
@@ -438,10 +444,14 @@ func TestStorageTransform_DownloadWithQueryParams(t *testing.T) {
 
 		resp, err := tc.App.Test(req)
 		require.NoError(t, err)
+		require.Equal(t, fiber.StatusOK, resp.StatusCode)
 
-		// Response might be 200 (transform applied) or error if vips not available
-		body, _ := io.ReadAll(resp.Body)
-		t.Logf("Download with width param - status: %d, body length: %d", resp.StatusCode, len(body))
+		// A failed or unavailable transform falls back to the original, but the
+		// object must still be served and typed as an image.
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		assert.NotEmpty(t, body)
+		assert.Equal(t, "image/png", resp.Header.Get("Content-Type"))
 	})
 
 	// Test download with format conversion param
@@ -451,9 +461,12 @@ func TestStorageTransform_DownloadWithQueryParams(t *testing.T) {
 
 		resp, err := tc.App.Test(req)
 		require.NoError(t, err)
+		require.Equal(t, fiber.StatusOK, resp.StatusCode)
 
-		body, _ := io.ReadAll(resp.Body)
-		t.Logf("Download with format param - status: %d, body length: %d", resp.StatusCode, len(body))
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		assert.NotEmpty(t, body)
+		assert.Contains(t, resp.Header.Get("Content-Type"), "image/")
 	})
 
 	// Test download with multiple params
@@ -463,9 +476,12 @@ func TestStorageTransform_DownloadWithQueryParams(t *testing.T) {
 
 		resp, err := tc.App.Test(req)
 		require.NoError(t, err)
+		require.Equal(t, fiber.StatusOK, resp.StatusCode)
 
-		body, _ := io.ReadAll(resp.Body)
-		t.Logf("Download with all params - status: %d, body length: %d", resp.StatusCode, len(body))
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		assert.NotEmpty(t, body)
+		assert.Contains(t, resp.Header.Get("Content-Type"), "image/")
 	})
 }
 

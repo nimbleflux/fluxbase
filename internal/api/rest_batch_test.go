@@ -417,50 +417,59 @@ func TestConflictTargetParsing(t *testing.T) {
 }
 
 // =============================================================================
-// defaultToNull Mode Tests
+// Upsert update-clause tests
 // =============================================================================
 
+// upsertUpdateClausesFor runs the production clause builder over a table
+// whose columns are all plain (no generated columns).
+func upsertUpdateClausesFor(tableColumns, conflictTargetColumns, providedColumns []string, keepMissingValues bool) []string {
+	table := database.TableInfo{}
+	for _, name := range tableColumns {
+		table.Columns = append(table.Columns, database.ColumnInfo{Name: name})
+	}
+	return upsertSetClauses(table, providedColumns, conflictTargetColumns, keepMissingValues)
+}
+
 func TestDefaultToNullMode(t *testing.T) {
-	t.Run("updates missing columns to NULL", func(t *testing.T) {
-		// Simulate defaultToNull behavior
+	t.Run("default NULL-fills missing columns", func(t *testing.T) {
 		tableColumns := []string{"id", "name", "email", "phone"}
 		conflictTargetColumns := []string{"id"}
 		providedColumns := []string{"id", "name"} // email and phone are missing
 
-		updateClauses := make([]string, 0)
-		for _, tableCol := range tableColumns {
-			// Skip conflict target columns
-			isConflictTarget := false
-			for _, ctCol := range conflictTargetColumns {
-				if ctCol == tableCol {
-					isConflictTarget = true
-					break
-				}
-			}
-			if isConflictTarget {
-				continue
-			}
-
-			// Check if column was provided
-			columnProvided := false
-			for _, providedCol := range providedColumns {
-				if providedCol == tableCol {
-					columnProvided = true
-					break
-				}
-			}
-
-			if columnProvided {
-				updateClauses = append(updateClauses, tableCol+" = EXCLUDED."+tableCol)
-			} else {
-				updateClauses = append(updateClauses, tableCol+" = NULL")
-			}
-		}
+		updateClauses := upsertUpdateClausesFor(tableColumns, conflictTargetColumns, providedColumns, false)
 
 		assert.Len(t, updateClauses, 3) // name, email, phone (not id)
-		assert.Contains(t, updateClauses, "name = EXCLUDED.name")
-		assert.Contains(t, updateClauses, "email = NULL")
-		assert.Contains(t, updateClauses, "phone = NULL")
+		assert.Contains(t, updateClauses, `"name" = EXCLUDED."name"`)
+		assert.Contains(t, updateClauses, `"email" = NULL`)
+		assert.Contains(t, updateClauses, `"phone" = NULL`)
+	})
+
+	t.Run("missing=default updates only the provided columns", func(t *testing.T) {
+		tableColumns := []string{"id", "name", "email", "phone"}
+		conflictTargetColumns := []string{"id"}
+		providedColumns := []string{"id", "name"} // email and phone keep their values
+
+		updateClauses := upsertUpdateClausesFor(tableColumns, conflictTargetColumns, providedColumns, true)
+
+		assert.Len(t, updateClauses, 1)
+		assert.Contains(t, updateClauses, `"name" = EXCLUDED."name"`)
+	})
+
+	// PostgreSQL rejects every value written to a GENERATED ALWAYS AS ...
+	// STORED column, including NULL, so a SET that names one fails the
+	// whole upsert.
+	t.Run("a generated column is never written", func(t *testing.T) {
+		table := database.TableInfo{Columns: []database.ColumnInfo{
+			{Name: "id"},
+			{Name: "amount"},
+			{Name: "amount_label", IsGenerated: true},
+		}}
+		want := []string{`"amount" = EXCLUDED."amount"`}
+
+		// Default: the missing generated column is not NULL-filled...
+		assert.Equal(t, want, upsertSetClauses(table, []string{"id", "amount"}, []string{"id"}, false))
+		// ...and missing=default does not write it even when the payload names it.
+		assert.Equal(t, want, upsertSetClauses(table, []string{"id", "amount", "amount_label"}, []string{"id"}, true))
 	})
 }
 

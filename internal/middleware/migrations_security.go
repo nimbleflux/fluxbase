@@ -335,11 +335,12 @@ func migrationsValidateServiceKeyWithScope(c fiber.Ctx, db *pgxpool.Pool, servic
 		return false
 	}
 
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, _ = db.Exec(ctx, `UPDATE auth.service_keys SET last_used_at = NOW() WHERE id = $1`, keyID)
-	}()
+	// Same per-key cap as the request-path middleware: one background write per
+	// interval, retried on the next request if it fails.
+	serviceKeyLastUsed.Touch("auth.service_keys:"+keyID, lastUsedWriteTimeout, func(ctx context.Context) error {
+		_, err := db.Exec(ctx, `UPDATE auth.service_keys SET last_used_at = NOW() WHERE id = $1`, keyID)
+		return err
+	})
 
 	c.Locals("service_key_id", keyID)
 	c.Locals("service_key_name", keyName)

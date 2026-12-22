@@ -57,6 +57,8 @@ Each box is a **node** in a graph executor. The supervisor runs first, decides w
 
 An eighth specialist, the **Web Agent** (`web_search`, `fetch_url`), joins the router only when the chatbot has `@fluxbase:web-search enabled` and a web search integration is configured. See [Tool Integrations](/guides/ai-integrations/).
 
+The supervisor's prompt lists only the agents the chatbot can run — the KB agent exists for chatbots with knowledge bases, the action agent for chatbots with execution tools, and so on. See [What the supervisor offers each chatbot](#what-the-supervisor-offers-each-chatbot).
+
 Specialist prompts are small (~100 lines each) and focused. The SQL Agent's prompt _only_ knows about SQL — it cannot see the KB or action tools. This makes wrong-tool selection structurally impossible.
 
 ## The chatbot's own prompt
@@ -120,24 +122,67 @@ export default `You are a helpful assistant.`;
 
 Missing keys fall back to the chatbot's main `@fluxbase:model`. Use this to cut cost on chatbots with high chitchat ratio — the chat agent routes to the cheap model while SQL investigations still get the strong one.
 
-## Verification
+## What the supervisor offers each chatbot
+
+The routing prompt lists only the agents this chatbot can actually run:
+`kb` needs knowledge bases and a retrieval service, `action` needs
+execution-category MCP tools, `web` needs web search enabled and an
+integrations storage. A plan that names an unavailable agent anyway is
+substituted visibly — it lands on the plan's `Dropped` list, the same place
+page-profile drops go — and the page's fallback agent (or chat) takes the
+turn.
+
+## Verification and repair
 
 On investigative turns, the verifier runs two checks before the answer ships:
 
 1. **Language match (always).** Compares the dominant Unicode script of the user's message against the response. If the user wrote in Cyrillic and the answer is Latin, the verifier flags it. This is a stdlib-only check — no LLM call.
-2. **Grounding (LLM, investigative only).** When the language check passes and the turn ran tools, the verifier asks a small focused LLM call: "Are all factual claims in the answer supported by the tool results?" If not, the issues are reported in the turn's `done` event.
+2. **Grounding (LLM, investigative only).** When the language check passes and the turn ran tools, the verifier asks a small focused LLM call: "Are all factual claims in the answer supported by the tool results?"
 
-The verifier does **not** block the response permanently. It runs once, reports issues, and ships. Future iterations may add a one-retry path.
+A failed verdict gets **one repair pass**: the model sees the question, the
+answer, the findings and the tool results, and its correction streams to the
+client in place of the withheld answer. A repair that fails keeps the
+original. Either way the verdict travels on the `done` event's `verify`
+object (`language_ok`, `grounding_ok`, `issues`, `repaired`), so a client
+can show confidence and an app can route on it.
+
+## Streaming and latency
+
+Whether the answer streams depends on the turn, not just the chatbot:
+
+- **Chitchat and single-agent non-investigative turns stream** — the answer
+  arrives as deltas while the model writes. `@fluxbase:stream false` opts
+  the chatbot out; answers then arrive as one block.
+- **Investigative turns wait**: the answer is verified (and possibly
+  repaired) before the client sees any of it, so it lands as one block.
+- **Multi-agent routes answer through the synthesizer**, which streams the
+  merged answer; the specialists behind it run concurrently, and one agent
+  failing does not sink the turn — the synthesizer merges what succeeded.
+- An answer that stops at the model's token limit is marked `truncated` on
+  the `done` event.
+
+If the supervisor hits an internal error mid-turn, the chat falls back to
+the ReAct loop and first emits a `progress` event with step `fallback` so
+clients can render the mode switch. When the failed turn had already
+streamed part of an answer, a `content_reset` event precedes the fallback.
+
+## Long conversations
+
+Everything older than the last few messages is folded into a summary the
+specialists see ahead of the verbatim tail — one small LLM call per change
+in conversation size, with the previous summary folded in. The routing call
+still sees only verbatim messages: routing wants the question, not the
+story.
 
 ## Cost and latency
 
 | Turn type                  | LLM calls                                                 | Notes                                      |
 | -------------------------- | --------------------------------------------------------- | ------------------------------------------ |
-| Chitchat ("hi", "thanks")  | 2 (supervisor + chat)                                     | Cheap model on chat                        |
-| Single-agent investigative | 3-5 (supervisor + 1-3 SQL iterations + verifier)          | SQL Agent runs an internal tool loop       |
-| Multi-agent investigative  | 5-7 (supervisor + 2 specialists + synthesizer + verifier) | Synthesizer skipped on single-agent routes |
+| Chitchat ("hi", "thanks")  | 2 (supervisor + chat)                                     | Cheap model on chat; the answer streams    |
+| Single-agent investigative | 3-6 (supervisor + 1-3 SQL iterations + verifier + repair) | SQL Agent runs an internal tool loop       |
+| Multi-agent investigative  | 5-8 (supervisor + 2 specialists + synthesizer + verifier) | Synthesizer skipped on single-agent routes |
 
-Supervisor mode does not stream tokens: after the specialists and (when routed) the synthesizer/verifier finish, the full answer is emitted as **one** `content` event — perceived latency is therefore higher than legacy `react` mode, which streams as it goes. The trade-off is fewer hallucinated answers and consistent language matching. If the supervisor hits an internal error mid-turn, the chat falls back to the ReAct loop and first emits a `progress` event with step `fallback` so clients can render the mode switch.
+Each specialist call carries the chatbot's own prompt as well, on every iteration of its tool loop, so a long prompt is paid for on each of the calls above. It sits before the dynamic context, so providers that cache a prompt prefix can reuse the first two messages while a turn's tool loop runs. Set `@fluxbase:supervisor-domain-prompt false` to leave it out.
 
 Each specialist call carries the chatbot's own prompt as well, on every iteration of its tool loop, so a long prompt is paid for on each of the calls above. It sits before the dynamic context, so providers that cache a prompt prefix can reuse the first two messages while a turn's tool loop runs. Set `@fluxbase:supervisor-domain-prompt false` to leave it out.
 

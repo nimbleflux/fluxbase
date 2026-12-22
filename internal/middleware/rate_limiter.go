@@ -524,6 +524,24 @@ func AdminLoginLimiterWithConfig(max int, expiration time.Duration, storage ...f
 	return NewRateLimiter(cfg)
 }
 
+// Admin2FALimiterWithConfig limits dashboard 2FA verification attempts per IP.
+// It uses its own key namespace so app-user 2FA attempts do not share the budget.
+func Admin2FALimiterWithConfig(max int, expiration time.Duration, storage ...fiber.Storage) fiber.Handler {
+	cfg := RateLimiterConfig{
+		Name:       "admin_2fa",
+		Max:        max,
+		Expiration: expiration,
+		KeyFunc: func(c fiber.Ctx) string {
+			return "admin_2fa:" + c.IP()
+		},
+		Message: fmt.Sprintf("Too many 2FA verification attempts. Please try again in %d minutes.", int(expiration.Minutes())),
+	}
+	if len(storage) > 0 && storage[0] != nil {
+		cfg.Storage = storage[0]
+	}
+	return NewRateLimiter(cfg)
+}
+
 // DashboardLoginLimiterWithConfig creates a dashboard user login rate limiter with custom limits
 // Uses a separate key namespace from admin and auth login limiters
 func DashboardLoginLimiterWithConfig(max int, expiration time.Duration, storage ...fiber.Storage) fiber.Handler {

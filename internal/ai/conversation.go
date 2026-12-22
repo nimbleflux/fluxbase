@@ -47,6 +47,12 @@ type ConversationState struct {
 	LastAccess            time.Time
 	PersistToDatabase     bool
 	ExpiresAt             *time.Time
+	// Summary caches the folded-down older turns for long conversations
+	// (see conversation_summary.go). In-memory only: a persisted
+	// conversation that is reloaded starts over, and its first turn past
+	// the threshold pays for one summarizer call.
+	Summary             string
+	SummaryMessageCount int
 }
 
 // Conversation represents a conversation in the database

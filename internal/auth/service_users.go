@@ -47,17 +47,22 @@ func (s *Service) UpdateUser(ctx context.Context, userID string, req UpdateUserR
 }
 
 // UpdateSelfUserRequest is the user-safe self-service update payload. Unlike
-// UpdateUserRequest it carries no Role, EmailVerified or AppMetadata fields,
-// so a self-service caller cannot elevate privileges or bypass verification.
+// UpdateUserRequest it carries no Role or EmailVerified fields — a caller
+// cannot elevate privileges or mark itself verified. Password is accepted
+// (Supabase updateUser parity): it is hashed server-side and never returned.
+// Setting BOTH email and password on an anonymous identity converts it to a
+// permanent account.
 type UpdateSelfUserRequest struct {
 	Email        *string `json:"email,omitempty"`
+	Password     *string `json:"password,omitempty"`
 	UserMetadata any     `json:"user_metadata,omitempty"`
 }
 
 // UpdateSelfUser updates a user's own profile (self-service path).
-// It constructs a restricted UpdateUserRequest containing only user-editable
-// fields; Role, EmailVerified and AppMetadata can never be set here. Admin
-// user-management endpoints use a separate service that retains those fields.
+// Role and EmailVerified are never taken from the request: EmailVerified is
+// a server decision (an anonymous identity converting to a real account is
+// verified when the instance does not require verification), and AppMetadata
+// changes only when the server itself clears the anonymous marker.
 func (s *Service) UpdateSelfUser(ctx context.Context, userID string, req UpdateSelfUserRequest) (*User, error) {
 	// Validate email if provided
 	if req.Email != nil {
@@ -66,14 +71,103 @@ func (s *Service) UpdateSelfUser(ctx context.Context, userID string, req UpdateS
 		}
 	}
 
-	// Defense-in-depth: build the internal request explicitly with the
-	// privileged fields left nil so they are excluded from the repository
-	// update regardless of what the caller supplied.
+	// Password strength runs through the same hasher config as signup
+	var newHash string
+	if req.Password != nil && *req.Password != "" {
+		hash, hashErr := s.passwordHasher.HashPassword(*req.Password)
+		if hashErr != nil {
+			return nil, fmt.Errorf("invalid password: %w", hashErr)
+		}
+		newHash = hash
+	} else if req.Password != nil {
+		// An explicitly empty password is a mistake, not a credential change
+		return nil, fmt.Errorf("password must not be empty")
+	}
+
+	// Defense-in-depth: build the internal request explicitly. Role is never
+	// set here. AppMetadata and EmailVerified are set only by the conversion
+	// path below, derived from the server's own state.
 	updateReq := UpdateUserRequest{
 		Email:        req.Email,
 		UserMetadata: req.UserMetadata,
 	}
-	return s.userRepo.Update(ctx, userID, updateReq)
+
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get user: %w", err)
+	}
+
+	if newHash != "" {
+		if err := s.userRepo.UpdatePassword(ctx, userID, newHash); err != nil {
+			return nil, fmt.Errorf("failed to update password: %w", err)
+		}
+	}
+
+	converting := user != nil && isAnonymousUser(user) && req.Email != nil && newHash != ""
+
+	var updated *User
+	if converting {
+		// Anonymous identity converts to a permanent account (Supabase
+		// parity: updateUser({ email, password }) on an anonymous session).
+		// The synthetic anon email is replaced, the anonymous marker is
+		// cleared from app_metadata (provider becomes email), and the
+		// account is verified when the instance does not require
+		// verification. app_metadata writes are guarded by a trigger that
+		// only allows admins, so the conversion goes through a dedicated
+		// privileged repo method instead of the general update.
+		newAppMetadata := convertedAppMetadata(user.AppMetadata)
+		verified := !s.IsEmailVerificationRequired(ctx)
+		updated, err = s.userRepo.ConvertAnonymousUser(ctx, userID, *req.Email, newAppMetadata, verified)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		updated, err = s.userRepo.Update(ctx, userID, updateReq)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return updated, nil
+}
+
+// isAnonymousUser reports whether the user row carries the anonymous marker
+// (set server-side on anonymous sign-in).
+func isAnonymousUser(user *User) bool {
+	if user == nil {
+		return false
+	}
+	m, ok := user.AppMetadata.(map[string]any)
+	if !ok {
+		return false
+	}
+	v, ok := m["is_anonymous"].(bool)
+	return ok && v
+}
+
+// convertedAppMetadata copies the user's app metadata and replaces the
+// anonymous provider marker with email.
+func convertedAppMetadata(metadata any) map[string]any {
+	out := map[string]any{}
+	if m, ok := metadata.(map[string]any); ok {
+		for k, v := range m {
+			out[k] = v
+		}
+	}
+	delete(out, "is_anonymous")
+	out["provider"] = "email"
+	if providers, ok := out["providers"].([]any); ok {
+		emailOnly := make([]any, 0, len(providers))
+		for _, p := range providers {
+			if p != "anonymous" {
+				emailOnly = append(emailOnly, p)
+			}
+		}
+		out["providers"] = append(emailOnly, "email")
+	} else {
+		out["providers"] = []string{"email"}
+	}
+	return out
 }
 
 // SendMagicLink sends a magic link to the specified email

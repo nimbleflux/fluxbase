@@ -1158,22 +1158,43 @@ export async function handler(
 }
 ```
 
-### Media Processing (ffmpeg)
+### Image Processing
 
-`ffmpeg` and `ffprobe` are pre-installed in the runtime image and available to job functions (edge functions share the same image, so they get them too). No import is needed — invoke via `Deno.Command`.
+Jobs and edge functions run in a sandbox that cannot spawn subprocesses, so a
+binary in the server image cannot be called from a function. (`ffmpeg` is not
+installed; video transcoding belongs in a worker you run yourself.) For images
+there are two supported paths.
 
-Jobs are sandboxed to `/tmp` for reads and writes, so the typical flow is: download the source via the storage SDK → transcode in `/tmp` → upload the result back. `/tmp` must be large enough to hold the input, the output, and ffmpeg's scratch files.
+**Serve a different size or format: use a storage transformation.** Keep the
+original in a bucket and request a transformed URL instead of processing the
+file in a job. The server does the work, so nothing needs to run in the
+sandbox. This needs an image built with libvips (the default `full` image, see
+[Docker deployment](/deployment/docker/)).
 
-:::warning[Memory and Timeout]
-Video transcoding is CPU- and memory-intensive. The defaults (`@fluxbase:memory 256`, `@fluxbase:timeout 300`) will OOM or time out on anything but trivial inputs. Always override per-job for video work, and ensure the server's `max_memory_limit` cap (see [Functions config](/guides/edge-functions/)) is high enough to admit your override.
-:::
+```typescript
+const { data, error } = await fluxbase.storage
+  .from("images")
+  .createSignedUrl("photo.jpg", {
+    expiresIn: 3600,
+    transform: { width: 400, height: 300, format: "webp", quality: 85, fit: "cover" },
+  });
+```
+
+See [Image transformations](/guides/image-transformations/) for all options.
+
+**Store a result: process in a job with a JavaScript image library.** A pure
+JavaScript library runs inside the sandbox with no extra permissions. Imports
+from npm are resolved when the job is bundled for deployment, so the library
+needs no network at run time.
 
 ```typescript
 /**
- * Transcode a video to H.264/MP4
- * @fluxbase:timeout 1800
- * @fluxbase:memory 2048
+ * Store a 1600px-wide JPEG next to the original
+ * @fluxbase:memory 512
+ * @fluxbase:timeout 300
  */
+import { Jimp } from "npm:jimp";
+
 export async function handler(
   req: Request,
   fluxbase: FluxbaseClient,
@@ -1185,55 +1206,42 @@ export async function handler(
 
   job.reportProgress(10, "Downloading source...");
   const { data: fileData, error } = await fluxbase.storage
-    .from("videos")
+    .from("images")
     .download(source_file);
-
   if (error) {
     throw new Error(`Failed to download: ${error.message}`);
   }
 
-  const inputPath = `/tmp/${context.job_id}-input`;
-  const outputPath = `/tmp/${context.job_id}-output.mp4`;
-
-  await Deno.writeFile(inputPath, new Uint8Array(fileData));
-
-  job.reportProgress(30, "Transcoding...");
-  const cmd = new Deno.Command("ffmpeg", {
-    args: [
-      "-y",
-      "-i", inputPath,
-      "-c:v", "libx264",
-      "-preset", "fast",
-      "-c:a", "aac",
-      outputPath,
-    ],
-    stderr: "piped",
-  });
-
-  const { success, code, stderr } = await cmd.output();
-  if (!success) {
-    throw new Error(
-      `ffmpeg exited ${code}: ${new TextDecoder().decode(stderr)}`,
-    );
-  }
+  job.reportProgress(40, "Resizing...");
+  const image = await Jimp.read(new Uint8Array(fileData));
+  image.resize({ w: 1600 });
+  const output = await image.getBuffer("image/jpeg", { quality: 80 });
 
   job.reportProgress(80, "Uploading result...");
-  const outputBytes = await Deno.readFile(outputPath);
   await fluxbase.storage
-    .from("videos")
-    .upload(output_path, new Blob([outputBytes], { type: "video/mp4" }));
-
-  // Clean up scratch files
-  await Deno.remove(inputPath).catch(() => {});
-  await Deno.remove(outputPath).catch(() => {});
+    .from("images")
+    .upload(
+      output_path,
+      new Blob([new Uint8Array(output)], { type: "image/jpeg" }),
+    );
 
   job.reportProgress(100, "Complete");
 
-  return { success: true, output_file: output_path };
+  return {
+    success: true,
+    output_file: output_path,
+    width: image.width,
+    height: image.height,
+  };
 }
 ```
 
-To inspect media metadata without transcoding, invoke `ffprobe` the same way — for example `ffprobe -v error -print_format json -show_format -show_streams <file>`.
+:::note[Memory scales with pixel count]
+Decoding keeps the whole image in memory. Resizing a 12 megapixel photo to
+1600px wide takes about a second but peaks near 200MB, above the 256MB default
+job limit once the runtime is included. Raise `@fluxbase:memory` for photos, or
+downscale on the client before uploading.
+:::
 
 ### Submitting Follow-up Jobs
 

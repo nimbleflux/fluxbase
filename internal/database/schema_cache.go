@@ -154,6 +154,40 @@ func (c *SchemaCache) GetAllViews(ctx context.Context) ([]TableInfo, error) {
 	return result, nil
 }
 
+// GetEnums returns the enum types of a schema as name -> ordered labels.
+// Enum sets change rarely, so this queries directly instead of joining the
+// table cache.
+func (c *SchemaCache) GetEnums(ctx context.Context, schema string) (map[string][]string, error) {
+	query := `
+		SELECT t.typname, array_agg(e.enumlabel ORDER BY e.enumsortorder)
+		FROM pg_type t
+		JOIN pg_enum e ON e.enumtypid = t.oid
+		JOIN pg_namespace n ON n.oid = t.typnamespace
+		WHERE n.nspname = $1
+		GROUP BY t.typname
+		ORDER BY t.typname
+	`
+	rows, err := c.inspector.q().Query(ctx, query, schema)
+	if err != nil {
+		return nil, fmt.Errorf("failed to introspect enums: %w", err)
+	}
+	defer rows.Close()
+
+	enums := make(map[string][]string)
+	for rows.Next() {
+		var name string
+		var labels []string
+		if err := rows.Scan(&name, &labels); err != nil {
+			return nil, fmt.Errorf("failed to scan enum: %w", err)
+		}
+		enums[name] = labels
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to read enums: %w", err)
+	}
+	return enums, nil
+}
+
 // GetAllMaterializedViews returns all cached materialized views, refreshing if necessary
 func (c *SchemaCache) GetAllMaterializedViews(ctx context.Context) ([]TableInfo, error) {
 	c.mu.RLock()

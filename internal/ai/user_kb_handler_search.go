@@ -110,7 +110,7 @@ func (h *UserKnowledgeBaseHandler) SearchMyKB(c fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{
-		"results": results,
+		"results": orEmpty(results),
 		"query":   req.Query,
 		"limit":   req.Limit,
 		"count":   len(results),
@@ -187,7 +187,7 @@ func (h *UserKnowledgeBaseHandler) DebugSearchMyKB(c fiber.Ctx) error {
 
 	return c.JSON(fiber.Map{
 		"query":          req.Query,
-		"results":        results,
+		"results":        orEmpty(results),
 		"result_count":   len(results),
 		"search_options": opts,
 		"knowledge_base": fiber.Map{

@@ -1,6 +1,9 @@
 package routes
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -19,6 +22,7 @@ func usersNoop(c fiber.Ctx) error { return c.SendString("ok") }
 func TestUserMutationRoutesRequireInstanceAdmin(t *testing.T) {
 	deps := &UsersAdminDeps{
 		ListUsers:           usersNoop,
+		GetUserByID:         usersNoop,
 		InviteUser:          usersNoop,
 		DeleteUser:          usersNoop,
 		UpdateUser:          usersNoop,
@@ -63,4 +67,51 @@ func TestUserMutationRoutesRequireInstanceAdmin(t *testing.T) {
 	}
 	require.Contains(t, joined, "PATCH /users/:id;")
 	require.Contains(t, joined, "POST /users/:id/reset-password;")
+}
+
+// TestGetUserByIDRoute_IsWiredToItsOwnHandler guards the read counterpart of
+// the list route: it used to be registered with the list handler, so a request
+// for one user answered with the whole (paginated) list.
+func TestGetUserByIDRoute_IsWiredToItsOwnHandler(t *testing.T) {
+	var listCalls, byIDCalls int
+	deps := &UsersAdminDeps{
+		ListUsers:           func(c fiber.Ctx) error { listCalls++; return c.SendString("list") },
+		GetUserByID:         func(c fiber.Ctx) error { byIDCalls++; return c.SendString("user") },
+		InviteUser:          usersNoop,
+		DeleteUser:          usersNoop,
+		UpdateUser:          usersNoop,
+		UpdateUserRole:      usersNoop,
+		ResetUserPassword:   usersNoop,
+		ListUsersWithQuotas: usersNoop,
+		GetUserQuota:        usersNoop,
+		SetUserQuota:        usersNoop,
+		CreateInvitation:    usersNoop,
+		ListInvitations:     usersNoop,
+		RevokeInvitation:    usersNoop,
+	}
+	group := BuildUsersAdminRoutes(deps)
+	require.NotNil(t, group)
+
+	app := fiber.New()
+	for _, route := range group.Routes {
+		require.NotNil(t, route.Handler, "%s %s has no handler", route.Method, route.Path)
+		app.Add([]string{route.Method}, route.Path, route.Handler)
+	}
+
+	resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/users/550e8400-e29b-41d4-a716-446655440000", nil))
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	assert.Equal(t, "user", string(body))
+	assert.Equal(t, 1, byIDCalls)
+	assert.Zero(t, listCalls)
+
+	// Reading is tenant-filtered by the handler, so it keeps the group's default roles.
+	for _, route := range group.Routes {
+		if route.Method == "GET" && route.Path == "/users/:id" {
+			assert.Nil(t, route.Roles)
+		}
+	}
 }

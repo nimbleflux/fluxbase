@@ -257,7 +257,9 @@ func (s *CustomSettingsService) ListSecretSettings(ctx context.Context, userID *
 
 	query += " ORDER BY key"
 
-	var secrets []SecretSettingMetadata
+	// Start with an empty (non-nil) slice: a nil slice would be encoded as
+	// JSON `null` by the listing handlers instead of `[]`.
+	secrets := make([]SecretSettingMetadata, 0)
 	err := s.WithTenant(ctx, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, query, args...)
 		if err != nil {
@@ -507,7 +509,9 @@ func (s *CustomSettingsService) ListSecretSettingsWithTx(ctx context.Context, tx
 	}
 	defer rows.Close()
 
-	var secrets []SecretSettingMetadata
+	// Start with an empty (non-nil) slice: a nil slice would be encoded as
+	// JSON `null` by the listing handlers instead of `[]`.
+	secrets := make([]SecretSettingMetadata, 0)
 	for rows.Next() {
 		var metadata SecretSettingMetadata
 		err := rows.Scan(

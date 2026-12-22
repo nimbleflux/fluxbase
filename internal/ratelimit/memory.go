@@ -83,6 +83,26 @@ func (s *MemoryStore) Increment(ctx context.Context, key string, expiration time
 	return e.count, nil
 }
 
+// Add atomically adds delta to the counter for a key.
+func (s *MemoryStore) Add(ctx context.Context, key string, delta int64, expiration time.Duration) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := time.Now()
+	e, exists := s.data[key]
+
+	if !exists || now.After(e.expiresAt) {
+		s.data[key] = &entry{
+			count:     delta,
+			expiresAt: now.Add(expiration),
+		}
+		return delta, nil
+	}
+
+	e.count += delta
+	return e.count, nil
+}
+
 // Reset resets the counter for a key.
 func (s *MemoryStore) Reset(ctx context.Context, key string) error {
 	s.mu.Lock()

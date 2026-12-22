@@ -229,13 +229,19 @@ func (h *StorageHandler) DownloadSignedObject(c fiber.Ctx) error {
 	// which streams the bytes then closes it after writing (reader is io.Closer).
 	// A deferred close here runs on handler return — before fasthttp streams —
 	// yielding a 0-byte body with correct headers (Content-Length set, empty content).
+	// The provider reports a generic type for objects whose content type was not
+	// persisted; fall back to the MIME type recorded at upload time.
+	if isGenericContentType(object.ContentType) {
+		object.ContentType = effectiveObjectContentType(object.ContentType,
+			h.lookupObjectMimeType(c, tokenResult.Bucket, tokenResult.Key))
+	}
 	contentType := object.ContentType
 	contentLength := object.Size
 
 	// Check if transforms are requested and applicable
 	hasTransform := tokenResult.TransformWidth > 0 || tokenResult.TransformHeight > 0 ||
 		tokenResult.TransformFormat != "" || tokenResult.TransformQuality > 0
-	canTransform := h.transformer != nil && storage.CanTransform(object.ContentType)
+	canTransform := h.canTransformRequest(object.ContentType)
 
 	if hasTransform && canTransform {
 		// Apply image transformation

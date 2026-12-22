@@ -97,6 +97,8 @@ export interface AuthSession {
   refresh_token: string;
   expires_in: number;
   expires_at?: number;
+  /** True for sessions created by signInAnonymously */
+  is_anonymous?: boolean;
 }
 
 export interface User {
@@ -446,8 +448,10 @@ export interface UpsertOptions {
   ignoreDuplicates?: boolean;
 
   /**
-   * If true, missing columns default to null instead of using existing values
-   * @default false
+   * Supabase parity for upsert conflict handling. When true (the default),
+   * columns the payload omits are set to NULL on conflict. When false, those
+   * columns keep their existing values (PostgREST `missing=default`).
+   * @default true
    */
   defaultToNull?: boolean;
 }
@@ -1080,6 +1084,16 @@ export interface VerifyMagicLinkRequest {
 // Anonymous Auth Types
 export interface AnonymousSignInResponse extends AuthResponse {
   is_anonymous: boolean;
+}
+
+/**
+ * Options for signInAnonymously (Supabase parity)
+ */
+export interface SignInAnonymouslyOptions {
+  /**
+   * User metadata to attach to the anonymous identity
+   */
+  data?: Record<string, unknown>;
 }
 
 // OAuth Types
@@ -3462,7 +3476,7 @@ export type AIChatMessageRole = "user" | "assistant" | "system" | "tool";
  * AI chat message for WebSocket
  */
 export interface AIChatClientMessage {
-  type: "start_chat" | "message" | "cancel";
+  type: "start_chat" | "message" | "cancel" | "confirm";
   chatbot?: string;
   namespace?: string;
   conversation_id?: string;
@@ -3475,6 +3489,13 @@ export interface AIChatClientMessage {
    * Missing or unknown values fall back to the chatbot's global config.
    */
   page_context?: string;
+  /**
+   * Answer to a confirmation_required event: the id from the event and
+   * whether the user approves the tool call it described. Chatbots with
+   * @fluxbase:confirm-actions ask before a write runs.
+   */
+  confirmation_id?: string;
+  approve?: boolean;
 }
 
 /**
@@ -3539,10 +3560,12 @@ export interface AIChatServerMessage {
     | "chat_started"
     | "progress"
     | "content"
+    | "content_reset"
     | "query_result"
     | "tool_result"
     | "agent_transition"
     | "agent_thought"
+    | "confirmation_required"
     | "done"
     | "error"
     | "cancelled";
@@ -3573,11 +3596,39 @@ export interface AIChatServerMessage {
   code?: string;
   /** Underlying cause of an error. The server sends it to instance admins only. */
   detail?: string;
+  /** True on done events whose answer stopped at the model's token limit. */
+  truncated?: boolean;
+  /** Verifier verdict, on done events of investigative turns. */
+  verify?: AIVerifySummary;
+  /** A tool call awaiting the user's answer, on confirmation_required events. */
+  confirmation?: AIConfirmationRequest;
 }
 
 /**
- * AI token usage statistics
+ * The verifier's verdict on an investigative turn's answer, carried on the
+ * done event. Repaired is true when a failed verdict led to a repair pass
+ * whose answer replaced the original.
  */
+export interface AIVerifySummary {
+  language_ok: boolean;
+  grounding_ok: boolean;
+  issues?: string[];
+  repaired?: boolean;
+}
+
+/**
+ * A tool call the action agent wants to run and will run only once the
+ * client answers it with a confirm message. Sent only for chatbots that
+ * opted in with @fluxbase:confirm-actions.
+ */
+export interface AIConfirmationRequest {
+  confirmation_id: string;
+  agent: string;
+  tool_name: string;
+  tool_args?: Record<string, unknown>;
+  /** One line from the model on what the call will do. */
+  reason?: string;
+}
 export interface AIUsageStats {
   prompt_tokens: number;
   completion_tokens: number;

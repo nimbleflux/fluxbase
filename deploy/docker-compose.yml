@@ -78,13 +78,9 @@ services:
 
   # Fluxbase API
   #
-  # Image variants (set FLUXBASE_VERSION in .env to switch):
-  #   <version>        full image (default): debian-slim with Tesseract OCR,
-  #                    ffmpeg (for edge-function video transcoding), and
-  #                    libvips image transformations.
-  #   <version>-lite   smaller distroless image (~80-120MB) without OCR,
-  #                    ffmpeg, or image transforms. Capabilities self-disable
-  #                    at runtime. e.g. FLUXBASE_VERSION=2026.8.7-lite
+  # One image is published per release: distroless (no shell), with Tesseract
+  # OCR and libvips image transformations. Set FLUXBASE_VERSION in .env to pin
+  # a release.
   fluxbase:
     image: ghcr.io/nimbleflux/fluxbase:${FLUXBASE_VERSION:-2026.12.3}
     container_name: fluxbase
@@ -138,6 +134,9 @@ services:
       # FLUXBASE_AUTH_REFRESH_EXPIRY: "168h"
       # FLUXBASE_AUTH_MAGIC_LINK_EXPIRY: "15m"
       # FLUXBASE_AUTH_PASSWORD_RESET_EXPIRY: "1h"
+      # Extra origins a password-reset link may lead to; the public base URL and CORS allowed
+      # origins are always allowed. "*" allows any origin (insecure).
+      # FLUXBASE_AUTH_ALLOWED_REDIRECT_ORIGINS: "https://app.example.com"
       # FLUXBASE_AUTH_PASSWORD_MIN_LENGTH: "12"  # Increased for better security
       # FLUXBASE_AUTH_SERVICE_ROLE_TTL: "24h"  # Service role token expiration
       # FLUXBASE_AUTH_ANON_TTL: "24h"  # Anonymous token expiration
@@ -531,17 +530,11 @@ services:
       # minio:
       #   condition: service_healthy
     healthcheck:
-      # Liveness-only endpoint (/livez): does not touch the database, so the
-      # container is not flagged unhealthy during a Postgres outage.
-      test:
-        [
-          "CMD",
-          "wget",
-          "--no-verbose",
-          "--tries=1",
-          "--spider",
-          "http://0.0.0.0:8080/livez",
-        ]
+      # The server probes its own liveness endpoint (/livez, no database access,
+      # so the container is not flagged unhealthy during a Postgres outage).
+      # The image ships no shell, curl or wget, so the server's own subcommand
+      # is the only probe that runs inside it.
+      test: ["CMD", "fluxbase-server", "healthcheck"]
       interval: 30s
       timeout: 10s
       retries: 3

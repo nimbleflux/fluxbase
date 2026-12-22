@@ -93,7 +93,7 @@ func (h *KnowledgeBaseHandler) ListKnowledgeBases(c fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{
-		"knowledge_bases": summaries,
+		"knowledge_bases": orEmpty(summaries),
 		"count":           len(summaries),
 	})
 }
@@ -256,7 +256,7 @@ func (h *KnowledgeBaseHandler) ListChatbotKnowledgeBases(c fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{
-		"knowledge_bases": links,
+		"knowledge_bases": orEmpty(links),
 		"count":           len(links),
 	})
 }
@@ -785,7 +785,7 @@ func (h *KnowledgeBaseHandler) ListKnowledgeBaseChatbots(c fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{
-		"chatbots": links,
+		"chatbots": orEmpty(links),
 		"count":    len(links),
 	})
 }
@@ -822,7 +822,7 @@ func (h *KnowledgeBaseHandler) ListEntities(c fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{
-		"entities": entities,
+		"entities": orEmpty(entities),
 		"count":    len(entities),
 	})
 }
@@ -871,7 +871,7 @@ func (h *KnowledgeBaseHandler) SearchEntities(c fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{
-		"entities": entities,
+		"entities": orEmpty(entities),
 		"count":    len(entities),
 	})
 }
@@ -989,8 +989,8 @@ func (h *KnowledgeBaseHandler) GetKnowledgeGraph(c fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{
-		"entities":           entities,
-		"relationships":      allRelationships,
+		"entities":           orEmpty(entities),
+		"relationships":      orEmpty(allRelationships),
 		"entity_count":       len(entities),
 		"relationship_count": len(allRelationships),
 	})

@@ -52,7 +52,6 @@ func TestChunkResponse(t *testing.T) {
 
 func TestResponseCacheEligible(t *testing.T) {
 	optedIn := &Chatbot{ID: "cb-1", ResponseCacheEnabled: true}
-	singleTurn := &ConversationState{}
 
 	newHandler := func() *ChatHandler {
 		return &ChatHandler{
@@ -64,34 +63,33 @@ func TestResponseCacheEligible(t *testing.T) {
 
 	t.Run("not eligible without store", func(t *testing.T) {
 		handler := &ChatHandler{embeddingService: &EmbeddingService{}}
-		assert.False(t, handler.responseCacheEligible(optedIn, singleTurn))
+		assert.False(t, handler.responseCacheEligible(optedIn, true))
 	})
 
 	t.Run("not eligible without embedding service", func(t *testing.T) {
 		handler := &ChatHandler{responseCache: &ResponseCacheStore{}}
-		assert.False(t, handler.responseCacheEligible(optedIn, singleTurn))
+		assert.False(t, handler.responseCacheEligible(optedIn, true))
 	})
 
 	t.Run("not eligible without opt-in", func(t *testing.T) {
 		handler := newHandler()
-		assert.False(t, handler.responseCacheEligible(&Chatbot{ID: "cb-1"}, singleTurn))
+		assert.False(t, handler.responseCacheEligible(&Chatbot{ID: "cb-1"}, true))
 	})
 
 	t.Run("not eligible for multi-turn conversations", func(t *testing.T) {
 		handler := newHandler()
-		multiTurn := &ConversationState{Messages: []Message{{Role: RoleUser, Content: "hi"}}}
-		assert.False(t, handler.responseCacheEligible(optedIn, multiTurn))
+		assert.False(t, handler.responseCacheEligible(optedIn, false))
 	})
 
 	t.Run("not eligible when globally disabled via ttl", func(t *testing.T) {
 		handler := newHandler()
 		handler.config.ResponseCacheTTL = 0
-		assert.False(t, handler.responseCacheEligible(optedIn, singleTurn))
+		assert.False(t, handler.responseCacheEligible(optedIn, true))
 	})
 
 	t.Run("eligible when all conditions met", func(t *testing.T) {
 		handler := newHandler()
-		assert.True(t, handler.responseCacheEligible(optedIn, singleTurn))
+		assert.True(t, handler.responseCacheEligible(optedIn, true))
 	})
 }
 

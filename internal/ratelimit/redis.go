@@ -113,6 +113,28 @@ func (s *RedisStore) Increment(ctx context.Context, key string, expiration time.
 	return result, nil
 }
 
+// Add atomically adds delta to the counter for a key.
+// INCRBY + PEXPIRE on first write, in one script.
+func (s *RedisStore) Add(ctx context.Context, key string, delta int64, expiration time.Duration) (int64, error) {
+	prefixedKey := "ratelimit:" + key
+
+	script := redis.NewScript(`
+		local current = redis.call('INCRBY', KEYS[1], ARGV[1])
+		if current == ARGV[1] then
+			redis.call('PEXPIRE', KEYS[1], ARGV[2])
+		end
+		return current
+	`)
+
+	result, err := script.Run(ctx, s.client, []string{prefixedKey}, delta, expiration.Milliseconds()).Int64()
+	if err != nil {
+		log.Error().Err(err).Str("key", key).Msg("Failed to add to rate limit counter in Redis")
+		return 0, err
+	}
+
+	return result, nil
+}
+
 // Reset resets the counter for a key.
 func (s *RedisStore) Reset(ctx context.Context, key string) error {
 	prefixedKey := "ratelimit:" + key

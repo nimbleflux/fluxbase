@@ -16,6 +16,7 @@ type AuthDeps struct {
 	CheckCaptcha              fiber.Handler
 	GetAuthConfig             fiber.Handler
 	SignUp                    fiber.Handler
+	SignUpAnonymous           fiber.Handler
 	SignIn                    fiber.Handler
 	RefreshToken              fiber.Handler
 	SendMagicLink             fiber.Handler
@@ -69,6 +70,7 @@ func BuildAuthRoutes(deps *AuthDeps) *RouteGroup {
 		{Method: "POST", Path: "/captcha/check", Handler: deps.CheckCaptcha, Summary: "Check CAPTCHA required", Auth: AuthNone, Public: true, Middlewares: limiter(deps, "login")},
 		{Method: "GET", Path: "/config", Handler: deps.GetAuthConfig, Summary: "Get auth config", Auth: AuthNone, Public: true},
 		{Method: "POST", Path: "/signup", Handler: deps.SignUp, Summary: "Register user", Auth: AuthNone, Public: true, Middlewares: limiter(deps, "signup")},
+		{Method: "POST", Path: "/signup/anonymous", Handler: deps.SignUpAnonymous, Summary: "Anonymous sign-in", Auth: AuthNone, Public: true, Middlewares: limiter(deps, "signup")},
 		{Method: "POST", Path: "/signin", Handler: deps.SignIn, Summary: "Authenticate user", Auth: AuthNone, Public: true, Middlewares: limiter(deps, "login")},
 		{Method: "POST", Path: "/refresh", Handler: deps.RefreshToken, Summary: "Refresh token", Auth: AuthNone, Public: true, Middlewares: limiter(deps, "refresh")},
 		{Method: "POST", Path: "/magiclink", Handler: deps.SendMagicLink, Summary: "Send magic link", Auth: AuthNone, Public: true, Middlewares: limiter(deps, "magiclink")},

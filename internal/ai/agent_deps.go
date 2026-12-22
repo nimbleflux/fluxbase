@@ -44,8 +44,9 @@ type AgentDeps struct {
 	RAGService *RAGService
 
 	// MCPExecutor dispatches MCP tool calls (query_table, invoke_function,
-	// invoke_rpc, etc.). Required for Action agent.
-	MCPExecutor *MCPToolExecutor
+	// invoke_rpc, etc.). Required for the action agent; the concrete
+	// *MCPToolExecutor satisfies it.
+	MCPExecutor MCPExecutor
 
 	// MCPAuthCtx is the auth context for MCP tool execution.
 	MCPAuthCtx *mcp.AuthContext
@@ -70,6 +71,11 @@ type AgentDeps struct {
 	// nil in tests that don't need observability.
 	ToolAuditLogger *ToolAuditLogger
 
+	// Confirmer asks the user before a write runs, for chatbots that opted
+	// in via @fluxbase:confirm-actions. nil on turns without a connection;
+	// such turns refuse confirmable tools rather than running them silently.
+	Confirmer Confirmer
+
 	// ── Streaming output to client ──
 
 	// Sender emits ServerMessages to the WebSocket client. nil in tests
@@ -78,6 +84,43 @@ type AgentDeps struct {
 
 	// CtxCancel cancels the parent turn (e.g., user clicked "stop").
 	// Agents should respect ctx.Done() — that's the primary signal.
+}
+
+// MCPExecutor is the surface the action agent uses: running one tool and
+// listing the ones a chatbot may call. *MCPToolExecutor implements it.
+type MCPExecutor interface {
+	ExecuteTool(ctx context.Context, toolName string, args map[string]any, chatCtx *ChatContext, chatbot *Chatbot) (*ExecuteToolResult, error)
+	GetAvailableTools(chatbot *Chatbot) []ToolDefinition
+}
+
+var _ MCPExecutor = (*MCPToolExecutor)(nil)
+
+// streamFinalAnswer decides whether the answer the client will wait for is
+// generated as a stream. It is the chatbot's @fluxbase:stream opt-out, and
+// investigative turns never stream: their answer is verified before the
+// client sees any of it, and a verifier cannot act on text that was already
+// delivered.
+func streamFinalAnswer(state *State, chatbot *Chatbot) bool {
+	if chatbot == nil || !chatbot.StreamEnabled {
+		return false
+	}
+	plan, _ := state.Get(SupervisorPlanKey)
+	supervisorPlan, _ := plan.(*SupervisorPlan)
+	if supervisorPlan == nil {
+		return true
+	}
+	// Investigative turns are verified before the client sees any of them.
+	if supervisorPlan.IsInvestigative {
+		return false
+	}
+	// Multi-agent routes end at the synthesizer, which streams the merged
+	// answer; a specialist streaming its raw output would be followed by a
+	// rewrite of the same answer. The same holds for a single agent whose
+	// output the plan flagged for synthesis.
+	if len(supervisorPlan.Route) > 1 || supervisorPlan.RequiresSynthesis {
+		return false
+	}
+	return true
 }
 
 // AgentEventSender is the interface the chat handler implements so agents

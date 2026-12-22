@@ -75,6 +75,33 @@ func (s *PostgresStore) Increment(ctx context.Context, key string, expiration ti
 	return count, nil
 }
 
+// Add atomically adds delta to the counter for a key.
+func (s *PostgresStore) Add(ctx context.Context, key string, delta int64, expiration time.Duration) (int64, error) {
+	expiresAt := time.Now().Add(expiration)
+
+	var count int64
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO platform.rate_limits (key, count, expires_at)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (key) DO UPDATE SET
+			count = CASE
+				WHEN platform.rate_limits.expires_at <= NOW() THEN $2
+				ELSE platform.rate_limits.count + $2
+			END,
+			expires_at = CASE
+				WHEN platform.rate_limits.expires_at <= NOW() THEN $3
+				ELSE platform.rate_limits.expires_at
+			END
+		RETURNING count
+	`, key, delta, expiresAt).Scan(&count)
+	if err != nil {
+		log.Error().Err(err).Str("key", key).Msg("Failed to add to rate limit counter")
+		return 0, err
+	}
+
+	return count, nil
+}
+
 // Reset resets the counter for a key.
 func (s *PostgresStore) Reset(ctx context.Context, key string) error {
 	_, err := s.pool.Exec(ctx, `
