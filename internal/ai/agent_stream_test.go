@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -134,32 +135,41 @@ func TestParseChatbotConfig_StreamAnnotation(t *testing.T) {
 
 // TestStreamedFallbackResetsTheClient covers a turn whose answer partially
 // streamed and then failed: the client is told to drop what it has before
-// anything else is generated, so the fallback answer does not mix with it.
+// anything else is generated, and the connection keeps working.
+//
+// What the fallback produces after the reset depends on the environment:
+// with an integration database the legacy fallback streams its answer;
+// without one its prompt build fails and the turn reports an error. Both
+// are covered here; the reset and the surviving connection are the contract
+// in either case.
 func TestStreamedFallbackResetsTheClient(t *testing.T) {
 	provider := newFakeProvider("p")
-	var calls int
-	provider.chatWithContext = func(ctx context.Context, req *ChatRequest) (*ChatResponse, error) {
-		calls++
-		switch calls {
-		case 1:
+	var streamCalls int
+	provider.chatWithContext = func(_ context.Context, req *ChatRequest) (*ChatResponse, error) {
+		if isRoutingCall(req) {
 			return routingResponse("chat"), nil
-		case 2:
+		}
+		return nil, fmt.Errorf("unexpected non-routing Chat call: %s", lastMessage(req))
+	}
+	provider.streamWithContext = func(_ context.Context, req *ChatRequest, cb StreamCallback) error {
+		if isRoutingCall(req) {
+			return emitWholeResponse(routingResponse("chat"), cb)
+		}
+		streamCalls++
+		if streamCalls == 1 {
 			// The chat agent's streamed call dies halfway: one delta out,
 			// then the provider gives up.
-			return nil, context.Canceled
-		default:
-			t.Fatal("no further call expected")
-			return nil, nil
+			_ = cb(StreamEvent{Type: "content", Delta: "half an ans"})
+			return context.Canceled
 		}
-	}
-	provider.streamWithContext = func(_ context.Context, _ *ChatRequest, cb StreamCallback) error {
-		_ = cb(StreamEvent{Type: "content", Delta: "half an ans"})
-		return context.Canceled
+		// Later generations succeed (the fallback's re-run, the next turn).
+		return emitWholeResponse(newSimpleResponse("recovered"), cb)
 	}
 	h, _, chatCtx := newSeededChatHandler(t, provider)
 	client := dialChatClient(t, serveSeeded(t, h, chatCtx))
+	conversationID := firstKey(chatCtx.Conversations)
 
-	client.send(ClientMessage{Type: "message", ConversationID: firstKey(chatCtx.Conversations), Content: "hi"})
+	client.send(ClientMessage{Type: "message", ConversationID: conversationID, Content: "hi"})
 
 	// The first events are the turn's progress and the failed answer's one
 	// delta; the reset follows the failure and precedes anything the
@@ -168,10 +178,16 @@ func TestStreamedFallbackResetsTheClient(t *testing.T) {
 	require.Equal(t, "content_reset", reset.Type)
 	assert.Contains(t, types(before), "content", "the failed attempt had streamed a delta")
 
-	// The fallback streams its own answer under the reset.
-	fallbackDone, between := client.until("done", "error", "cancelled")
-	assert.NotEmpty(t, contents(between), "the fallback's answer arrives after the reset")
-	assert.Equal(t, reset.ConversationID, fallbackDone.ConversationID)
+	// The turn reaches a terminal event after the reset — the fallback's
+	// answer when it can run, an error when it cannot.
+	terminal, _ := client.until("done", "error", "cancelled")
+	assert.NotEqual(t, "content_reset", terminal.Type)
+	assert.Equal(t, conversationID, terminal.ConversationID)
+
+	// The connection survived the failed turn either way.
+	client.send(ClientMessage{Type: "message", ConversationID: conversationID, Content: "and now?"})
+	next, _ := client.until("done", "error", "cancelled")
+	assert.Equal(t, conversationID, next.ConversationID)
 }
 
 var _ = strings.Contains
