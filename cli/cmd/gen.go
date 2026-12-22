@@ -100,7 +100,9 @@ func runGenTypesTypeScript(cmd *cobra.Command, args []string) error {
 }
 
 func init() {
-	genTypesCmd.Flags().StringSliceVar(&genTypesSchemas, "schema", []string{"public"},
+	// Persistent on `gen types`, so the dialect under it inherits the flag.
+	// A local flag on the parent is invisible to the command that runs.
+	genTypesCmd.PersistentFlags().StringSliceVar(&genTypesSchemas, "schema", []string{"public"},
 		"Schemas to include (repeatable)")
 	// The --output FILE flag lives on the executing command (a local flag
 	// shadows the root's persistent --output format flag for this command).
