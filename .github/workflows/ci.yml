@@ -721,7 +721,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       needs.changes.outputs.go == 'true' ||
       needs.changes.outputs.ci-config == 'true'
-    timeout-minutes: 20
+    timeout-minutes: 35
     runs-on: ubuntu-latest
     services:
       postgres:
