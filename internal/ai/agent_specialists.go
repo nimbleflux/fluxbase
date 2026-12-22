@@ -201,7 +201,7 @@ func (a *ActionAgent) Run(ctx context.Context, state *State) error {
 					ToolArgs: json.RawMessage(tc.Function.Arguments),
 				})
 			}
-			resultStr := a.executeActionTool(ctx, tc, chatbot)
+			resultStr := a.executeActionTool(ctx, tc, chatbot, msg.Content)
 			// Short tool_result summary in the thought stream.
 			if a.deps.Sender != nil {
 				summary := resultStr
@@ -299,11 +299,32 @@ func isCustomToolName(name string) bool {
 // (which is always populated when running under the WS handler). The
 // nil-safe fallback in ChatbotAuthContext covers tests that don't construct
 // a full ChatContext, but production paths must populate it.
-func (a *ActionAgent) executeActionTool(ctx context.Context, tc ToolCall, chatbot *Chatbot) string {
+func (a *ActionAgent) executeActionTool(ctx context.Context, tc ToolCall, chatbot *Chatbot, reason string) string {
 	var args map[string]any
 	if err := parseJSONArgs(tc.Function.Arguments, &args); err != nil {
 		return fmt.Sprintf("Error: failed to parse tool arguments: %v", err)
 	}
+
+	// Chatbots that opted in (@fluxbase:confirm-actions) wait for the
+	// user's answer before a write runs. A turn with no one to ask refuses
+	// the tool rather than executing it silently.
+	if chatbot.ConfirmActions {
+		decision := ConfirmationDecision{Reason: "no handler"}
+		if a.deps.Confirmer != nil {
+			decision = a.deps.Confirmer(ctx, ConfirmationRequest{
+				ConversationID: a.deps.ConversationID,
+				Agent:          "action",
+				ToolName:       tc.Function.Name,
+				ToolArgs:       json.RawMessage(tc.Function.Arguments),
+				Reason:         reason,
+			})
+		}
+		if !decision.Approved {
+			return fmt.Sprintf("The user did not approve this action (%s). It was not performed; do not retry it. Tell the user the action was not carried out.",
+				decision.Reason)
+		}
+	}
+
 	if a.deps.Sender != nil {
 		a.deps.Sender.SendProgress(ctx, a.deps.ConversationID, "executing", fmt.Sprintf("Executing %s...", tc.Function.Name))
 	}

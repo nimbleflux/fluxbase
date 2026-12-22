@@ -117,6 +117,11 @@ type Chatbot struct {
 	// from @fluxbase:stream, default true). Investigative turns still wait:
 	// their answer is verified before the client sees it.
 	StreamEnabled bool `json:"stream_enabled,omitempty"`
+	// ConfirmActions asks the user before the action agent executes a
+	// write: every execution-category MCP tool call waits for a confirm
+	// message on the chat socket (parsed from @fluxbase:confirm-actions,
+	// default false). Read-only tools run without asking.
+	ConfirmActions bool `json:"confirm_actions,omitempty"`
 	// WebSearchDomains optionally restricts the Web Agent to results from
 	// these domains only. Empty = no restriction.
 	WebSearchDomains []string `json:"web_search_domains,omitempty"`
@@ -219,6 +224,9 @@ type ChatbotConfig struct {
 	// Stream is the @fluxbase:stream opt-out for the final answer. Default
 	// true; a chatbot that pins false gets whole answers as before.
 	Stream bool
+	// ConfirmActions is the @fluxbase:confirm-actions opt-in. Default
+	// false: actions execute directly, as they always have.
+	ConfirmActions bool
 
 	// Metadata
 	Version int
@@ -383,6 +391,9 @@ var (
 
 	// @fluxbase:stream false
 	streamPattern = regexp.MustCompile(`@fluxbase:stream\s+(true|false)`)
+
+	// @fluxbase:confirm-actions true
+	confirmActionsPattern = regexp.MustCompile(`@fluxbase:confirm-actions\s+(true|false)`)
 
 	// @fluxbase:supervisor-domain-prompt false
 	// Opt-out from delivering the chatbot's own prompt to the specialist
@@ -743,6 +754,11 @@ func ParseChatbotConfig(code string) ChatbotConfig {
 		config.Stream = matches[1] == "true"
 	}
 
+	// Parse the confirmation opt-in
+	if matches := confirmActionsPattern.FindStringSubmatch(code); len(matches) > 1 {
+		config.ConfirmActions = matches[1] == "true"
+	}
+
 	// Parse web-search enable/disable.
 	// Accepted forms: enabled, disabled, true, false. Default is disabled
 	// (annotation absent). This is opt-in per chatbot to avoid surprise
@@ -1044,6 +1060,7 @@ func (c *Chatbot) ApplyConfig(config ChatbotConfig) {
 	c.MaxToolIterations = config.MaxToolIterations
 	c.ShowReasoning = config.ShowReasoning
 	c.StreamEnabled = config.Stream
+	c.ConfirmActions = config.ConfirmActions
 	c.PageProfiles = config.PageProfiles
 	c.SupervisorAgentModels = config.SupervisorAgentModels
 	c.WebSearchEnabled = config.WebSearchEnabled

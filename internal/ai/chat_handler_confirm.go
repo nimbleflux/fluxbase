@@ -3,7 +3,9 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 )
 
@@ -49,6 +51,62 @@ func (h *ChatHandler) handleConfirm(chatCtx *ChatContext, msg *ClientMessage) {
 		log.Debug().
 			Str("confirmation_id", msg.ConfirmationID).
 			Msg("Confirmation answer for a request that is no longer open")
+	}
+}
+
+// confirmationWait is how long a specialist waits for the user's answer.
+const confirmationWait = 2 * time.Minute
+
+// requestConfirmation is the Confirmer of a live connection: it sends the
+// confirmation_required event and waits for the client's confirm message,
+// which the read loop delivers through answerConfirmation.
+func (h *ChatHandler) requestConfirmation(ctx context.Context, chatCtx *ChatContext, req ConfirmationRequest) ConfirmationDecision {
+	req.ConfirmationID = uuid.NewString()
+	answer := chatCtx.askConfirmation(req.ConfirmationID)
+	defer chatCtx.closeConfirmation(req.ConfirmationID)
+
+	h.send(chatCtx, ServerMessage{
+		Type:           "confirmation_required",
+		ConversationID: req.ConversationID,
+		Confirmation:   &req,
+	})
+	if chatCtx.gone.Load() {
+		return ConfirmationDecision{Reason: "connection closed"}
+	}
+
+	select {
+	case approved := <-answer:
+		if approved {
+			return ConfirmationDecision{Approved: true}
+		}
+		return ConfirmationDecision{Reason: "declined"}
+	case <-ctx.Done():
+		return ConfirmationDecision{Reason: "cancelled"}
+	case <-time.After(confirmationWait):
+		return ConfirmationDecision{Reason: "timeout"}
+	}
+}
+
+// declineWithoutConfirmer is the Confirmer for turns that have no connection
+// to ask (tests, one-shot runs). A tool that needs confirmation is not run.
+func declineWithoutConfirmer(context.Context, ConfirmationRequest) ConfirmationDecision {
+	return ConfirmationDecision{Reason: "no handler"}
+}
+
+// confirmerFor returns the turn's Confirmer when the chatbot opted in and
+// the connection can ask: the live confirmation flow. Without the opt-in it
+// returns nil, and tools run directly as they always have. With the opt-in
+// but no connection, a refusing stand-in is returned so nothing executes
+// silently.
+func (h *ChatHandler) confirmerFor(chatCtx *ChatContext, chatbot *Chatbot) Confirmer {
+	if chatbot == nil || !chatbot.ConfirmActions {
+		return nil
+	}
+	if chatCtx == nil || chatCtx.Conn == nil {
+		return declineWithoutConfirmer
+	}
+	return func(ctx context.Context, req ConfirmationRequest) ConfirmationDecision {
+		return h.requestConfirmation(ctx, chatCtx, req)
 	}
 }
 

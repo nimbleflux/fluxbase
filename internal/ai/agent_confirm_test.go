@@ -1,0 +1,171 @@
+package ai
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// confirmingToolExecutor is an MCP executor stand-in that records whether a
+// tool ran. The real one needs a registry and a database.
+type confirmingToolExecutor struct {
+	ran []string
+}
+
+func (e *confirmingToolExecutor) ExecuteTool(_ context.Context, name string, _ map[string]any, _ *ChatContext, _ *Chatbot) (*ExecuteToolResult, error) {
+	e.ran = append(e.ran, name)
+	return &ExecuteToolResult{Content: "ok"}, nil
+}
+
+func (e *confirmingToolExecutor) GetAvailableTools(*Chatbot) []ToolDefinition {
+	return []ToolDefinition{{Name: "invoke_rpc", Description: "Run a stored procedure"}}
+}
+
+// actionCall builds the action agent's tool loop input: one call to a write
+// tool, answered by a final text.
+func actionCall(t *testing.T, args string) *fakeProvider {
+	t.Helper()
+	provider := newFakeProvider("p")
+	callArgs, _ := json.Marshal(map[string]any{})
+	_ = callArgs
+	provider.QueueResponse(&ChatResponse{Choices: []Choice{{Message: Message{
+		Role: RoleAssistant, Content: "Doing the thing.",
+		ToolCalls: []ToolCall{{
+			ID: "t1", Type: "function",
+			Function: FunctionCall{Name: "invoke_rpc", Arguments: args},
+		}},
+	}}}})
+	provider.QueueResponse(newSimpleResponse("Done."))
+	return provider
+}
+
+// actionChatbot is a chatbot with one execution-category MCP tool.
+func actionChatbot(confirm bool) *Chatbot {
+	c := chatbotForStreaming()
+	c.ConfirmActions = confirm
+	c.MCPTools = []string{"invoke_rpc"}
+	return c
+}
+
+// TestActionAgent_ConfirmationGate covers @fluxbase:confirm-actions: an
+// approved call runs, a declined one reports a refusal to the model without
+// running, and a chatbot without the opt-in runs directly as before.
+func TestActionAgent_ConfirmationGate(t *testing.T) {
+	args := `{"procedure":"add_visit","params":{"city":"Berlin"}}`
+
+	t.Run("approved action runs", func(t *testing.T) {
+		executor := &confirmingToolExecutor{}
+		provider := actionCall(t, args)
+		agent := NewActionAgent(&AgentDeps{
+			Chatbot: actionChatbot(true), Provider: provider,
+			MCPExecutor: executor,
+			Confirmer: func(_ context.Context, req ConfirmationRequest) ConfirmationDecision {
+				assert.Equal(t, "invoke_rpc", req.ToolName)
+				assert.Equal(t, "action", req.Agent)
+				return ConfirmationDecision{Approved: true}
+			},
+		})
+		state := NewState()
+		state.SetUserMessage("Add a visit in Berlin")
+
+		require.NoError(t, agent.Run(context.Background(), state))
+		assert.Equal(t, []string{"invoke_rpc"}, executor.ran)
+	})
+
+	t.Run("declined action is not run", func(t *testing.T) {
+		executor := &confirmingToolExecutor{}
+		provider := actionCall(t, args)
+		agent := NewActionAgent(&AgentDeps{
+			Chatbot: actionChatbot(true), Provider: provider,
+			MCPExecutor: executor,
+			Confirmer: func(context.Context, ConfirmationRequest) ConfirmationDecision {
+				return ConfirmationDecision{Reason: "declined"}
+			},
+		})
+		state := NewState()
+		state.SetUserMessage("Add a visit in Berlin")
+
+		require.NoError(t, agent.Run(context.Background(), state))
+		assert.Empty(t, executor.ran, "the declined tool never executed")
+		// The model is told the action did not happen, in the tool message.
+		tools := toolMessages(provider.Requests()[1])
+		require.Len(t, tools, 1)
+		assert.Contains(t, tools[0].Content, "did not approve")
+		assert.Contains(t, tools[0].Content, "declined")
+	})
+
+	t.Run("timed-out confirmation is not run", func(t *testing.T) {
+		executor := &confirmingToolExecutor{}
+		provider := actionCall(t, args)
+		agent := NewActionAgent(&AgentDeps{
+			Chatbot: actionChatbot(true), Provider: provider,
+			MCPExecutor: executor,
+			Confirmer: func(context.Context, ConfirmationRequest) ConfirmationDecision {
+				return ConfirmationDecision{Reason: "timeout"}
+			},
+		})
+		state := NewState()
+		state.SetUserMessage("Add a visit in Berlin")
+
+		require.NoError(t, agent.Run(context.Background(), state))
+		assert.Empty(t, executor.ran)
+	})
+
+	t.Run("without the opt-in nothing is asked", func(t *testing.T) {
+		executor := &confirmingToolExecutor{}
+		provider := actionCall(t, args)
+		agent := NewActionAgent(&AgentDeps{
+			Chatbot: actionChatbot(false), Provider: provider,
+			MCPExecutor: executor,
+		})
+		state := NewState()
+		state.SetUserMessage("Add a visit in Berlin")
+
+		require.NoError(t, agent.Run(context.Background(), state))
+		assert.Equal(t, []string{"invoke_rpc"}, executor.ran, "the historical behaviour: run directly")
+	})
+
+	t.Run("opted in but nobody to ask refuses the tool", func(t *testing.T) {
+		executor := &confirmingToolExecutor{}
+		provider := actionCall(t, args)
+		agent := NewActionAgent(&AgentDeps{
+			Chatbot: actionChatbot(true), Provider: provider,
+			MCPExecutor: executor, // no Confirmer
+		})
+		state := NewState()
+		state.SetUserMessage("Add a visit in Berlin")
+
+		require.NoError(t, agent.Run(context.Background(), state))
+		assert.Empty(t, executor.ran, "a confirmable tool never runs without someone to ask")
+	})
+}
+
+// TestParseChatbotConfig_ConfirmActions covers the annotation.
+func TestParseChatbotConfig_ConfirmActions(t *testing.T) {
+	config := ParseChatbotConfig("/**\n * @fluxbase:confirm-actions true\n */\nexport default `x`;")
+	assert.True(t, config.ConfirmActions)
+
+	config = ParseChatbotConfig("/**\n */\nexport default `x`;")
+	assert.False(t, config.ConfirmActions, "the annotation absent keeps direct execution")
+
+	chatbot := &Chatbot{Name: "bot"}
+	chatbot.ApplyConfig(config)
+	assert.False(t, chatbot.ConfirmActions)
+}
+
+// TestConfirmerFor_CoversTheWiring covers which confirmer a turn gets.
+func TestConfirmerFor_CoversTheWiring(t *testing.T) {
+	h := &ChatHandler{}
+
+	assert.Nil(t, h.confirmerFor(nil, actionChatbot(false)), "no opt-in, no confirmer")
+
+	optedIn := actionChatbot(true)
+	assert.NotNil(t, h.confirmerFor(nil, optedIn), "opted in without a connection: the refusing stand-in")
+	// With a connection but no send method wired, the live confirmer is
+	// returned and asks over the socket.
+	live := h.confirmerFor(&ChatContext{Ctx: context.Background()}, optedIn)
+	require.NotNil(t, live)
+}

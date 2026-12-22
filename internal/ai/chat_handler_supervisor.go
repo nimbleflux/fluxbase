@@ -75,6 +75,7 @@ func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContex
 		ChatCtx:         chatCtx,
 		ConversationID:  msg.ConversationID,
 		ToolAuditLogger: h.toolAuditLogger,
+		Confirmer:       h.confirmerFor(chatCtx, chatbot),
 		Sender: &chatHandlerSender{
 			h:              h,
 			chatCtx:        chatCtx,
