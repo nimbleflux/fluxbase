@@ -17,7 +17,7 @@ import (
 )
 
 // batchInsert handles batch insert operations
-func (h *RESTHandler) batchInsert(ctx context.Context, c fiber.Ctx, table database.TableInfo, dataArray []map[string]interface{}, isUpsert bool, ignoreDuplicates bool, defaultToNull bool, onConflict string) error {
+func (h *RESTHandler) batchInsert(ctx context.Context, c fiber.Ctx, table database.TableInfo, dataArray []map[string]interface{}, isUpsert bool, ignoreDuplicates bool, keepMissingValues bool, onConflict string) error {
 	if len(dataArray) == 0 {
 		return SendBadRequest(c, "Empty array provided", ErrCodeInvalidInput)
 	}
@@ -127,8 +127,10 @@ func (h *RESTHandler) batchInsert(ctx context.Context, c fiber.Ctx, table databa
 			// Build UPDATE SET clause (all columns except conflict target)
 			updateClauses := make([]string, 0)
 
-			// If defaultToNull is true, we need to update ALL columns in the table, not just the ones provided
-			if defaultToNull {
+			// PostgREST default: set missing columns to NULL, unless the caller
+			// asked for column defaults via `missing=default` (Supabase's
+			// defaultToNull:false) — then update only the provided columns.
+			if !keepMissingValues {
 				// Get all columns from table and set them either to EXCLUDED.column or NULL
 				for _, tableCol := range table.Columns {
 					colName := tableCol.Name

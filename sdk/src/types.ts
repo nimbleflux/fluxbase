@@ -446,8 +446,10 @@ export interface UpsertOptions {
   ignoreDuplicates?: boolean;
 
   /**
-   * If true, missing columns default to null instead of using existing values
-   * @default false
+   * Supabase parity for upsert conflict handling. When true (the default),
+   * columns the payload omits are set to NULL on conflict. When false, those
+   * columns keep their existing values (PostgREST `missing=default`).
+   * @default true
    */
   defaultToNull?: boolean;
 }

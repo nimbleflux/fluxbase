@@ -746,10 +746,19 @@ describe("QueryBuilder - Advanced Features", () => {
     expect(fetch.lastHeaders?.Prefer).toContain("resolution=ignore-duplicates");
   });
 
-  it("should support upsert() with defaultToNull option", async () => {
-    await builder.upsert({ id: 1, name: "Alice" }, { defaultToNull: true });
+  it("should send missing=default for defaultToNull:false", async () => {
+    // Supabase parity: defaultToNull:false keeps column defaults for fields
+    // the payload omits (PostgREST `missing=default`).
+    await builder.upsert({ id: 1, name: "Alice" }, { defaultToNull: false });
 
     expect(fetch.lastHeaders?.Prefer).toContain("missing=default");
+  });
+
+  it("should not send missing=default by default (NULL-fill)", async () => {
+    await builder.upsert({ id: 1, name: "Alice" });
+
+    expect(fetch.lastHeaders?.Prefer).not.toContain("missing=default");
+    expect(fetch.lastHeaders?.Prefer).toContain("resolution=merge-duplicates");
   });
 });
 

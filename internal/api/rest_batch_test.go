@@ -417,50 +417,68 @@ func TestConflictTargetParsing(t *testing.T) {
 }
 
 // =============================================================================
-// defaultToNull Mode Tests
+// Upsert update-clause tests
 // =============================================================================
 
+// buildUpsertUpdateClauses mirrors the clause selection in rest_batch.go and
+// rest_crud.go: the PostgREST default NULL-fills every non-conflict column
+// the payload omits; missing=default updates only the provided columns.
+func buildUpsertUpdateClauses(tableColumns, conflictTargetColumns, providedColumns []string, keepMissingValues bool) []string {
+	updateClauses := make([]string, 0)
+	for _, tableCol := range tableColumns {
+		isConflictTarget := false
+		for _, ctCol := range conflictTargetColumns {
+			if ctCol == tableCol {
+				isConflictTarget = true
+				break
+			}
+		}
+		if isConflictTarget {
+			continue
+		}
+
+		columnProvided := false
+		for _, providedCol := range providedColumns {
+			if providedCol == tableCol {
+				columnProvided = true
+				break
+			}
+		}
+
+		if columnProvided {
+			updateClauses = append(updateClauses, tableCol+" = EXCLUDED."+tableCol)
+		} else if keepMissingValues {
+			continue
+		} else {
+			updateClauses = append(updateClauses, tableCol+" = NULL")
+		}
+	}
+	return updateClauses
+}
+
 func TestDefaultToNullMode(t *testing.T) {
-	t.Run("updates missing columns to NULL", func(t *testing.T) {
-		// Simulate defaultToNull behavior
+	t.Run("default NULL-fills missing columns", func(t *testing.T) {
 		tableColumns := []string{"id", "name", "email", "phone"}
 		conflictTargetColumns := []string{"id"}
 		providedColumns := []string{"id", "name"} // email and phone are missing
 
-		updateClauses := make([]string, 0)
-		for _, tableCol := range tableColumns {
-			// Skip conflict target columns
-			isConflictTarget := false
-			for _, ctCol := range conflictTargetColumns {
-				if ctCol == tableCol {
-					isConflictTarget = true
-					break
-				}
-			}
-			if isConflictTarget {
-				continue
-			}
-
-			// Check if column was provided
-			columnProvided := false
-			for _, providedCol := range providedColumns {
-				if providedCol == tableCol {
-					columnProvided = true
-					break
-				}
-			}
-
-			if columnProvided {
-				updateClauses = append(updateClauses, tableCol+" = EXCLUDED."+tableCol)
-			} else {
-				updateClauses = append(updateClauses, tableCol+" = NULL")
-			}
-		}
+		updateClauses := buildUpsertUpdateClauses(tableColumns, conflictTargetColumns, providedColumns, false)
 
 		assert.Len(t, updateClauses, 3) // name, email, phone (not id)
 		assert.Contains(t, updateClauses, "name = EXCLUDED.name")
 		assert.Contains(t, updateClauses, "email = NULL")
 		assert.Contains(t, updateClauses, "phone = NULL")
+	})
+
+	t.Run("missing=default updates only the provided columns", func(t *testing.T) {
+		tableColumns := []string{"id", "name", "email", "phone"}
+		conflictTargetColumns := []string{"id"}
+		providedColumns := []string{"id", "name"} // email and phone keep their values
+
+		updateClauses := buildUpsertUpdateClauses(tableColumns, conflictTargetColumns, providedColumns, true)
+
+		assert.Len(t, updateClauses, 1)
+		assert.Contains(t, updateClauses, "name = EXCLUDED.name")
 	})
 }
 
