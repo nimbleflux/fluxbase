@@ -926,6 +926,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/signup/anonymous": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sign in anonymously
+         * @description Create a guest identity with a session and no credentials (Supabase signInAnonymously parity). The access token carries an is_anonymous claim; the identity is converted to a permanent account by updating the user with an email and a password.
+         */
+        post: operations["auth_signup_anonymous"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/user": {
         parameters: {
             query?: never;
@@ -3659,6 +3679,21 @@ export interface components {
             /** Format: date-time */
             updated_at?: string;
         };
+        AnonymousSignUpRequest: {
+            /** @description User metadata to attach to the anonymous identity */
+            data?: {
+                [key: string]: unknown;
+            };
+        };
+        AnonymousSignUpResponse: {
+            access_token: string;
+            /** @description Access token lifetime in seconds */
+            expires_in?: number;
+            /** @enum {boolean} */
+            is_anonymous: true;
+            refresh_token: string;
+            user: components["schemas"]["User"];
+        };
         BroadcastRequest: {
             channel: string;
             event: string;
@@ -4211,7 +4246,7 @@ export interface components {
             tenant_id?: string | null;
         };
         "auth.client_keys": {
-            allowed_namespaces?: string | null;
+            allowed_namespaces?: string[] | null;
             /** Format: date-time */
             created_at?: string | null;
             description?: string | null;
@@ -4230,7 +4265,7 @@ export interface components {
             revoked_at?: string | null;
             /** Format: uuid */
             revoked_by?: string | null;
-            scopes?: string | null;
+            scopes?: string[] | null;
             /** Format: uuid */
             tenant_id?: string | null;
             /** Format: date-time */
@@ -4315,10 +4350,10 @@ export interface components {
             created_at?: string;
             is_active?: boolean;
             metadata?: Record<string, never> | null;
-            redirect_uris: string;
+            redirect_uris: string[];
             /** Format: uuid */
             registered_by?: string | null;
-            scopes?: string;
+            scopes?: string[];
             /** Format: uuid */
             tenant_id?: string | null;
             /** Format: date-time */
@@ -4334,7 +4369,7 @@ export interface components {
             /** Format: date-time */
             expires_at?: string;
             redirect_uri: string;
-            scopes: string;
+            scopes: string[];
             state?: string | null;
             /** Format: uuid */
             tenant_id?: string | null;
@@ -4355,7 +4390,7 @@ export interface components {
             /** Format: date-time */
             revoked_at?: string | null;
             revoked_reason?: string | null;
-            scopes: string;
+            scopes: string[];
             /** Format: uuid */
             tenant_id?: string | null;
             token_hash: string;
@@ -4521,14 +4556,14 @@ export interface components {
             allow_app_login?: boolean | null;
             allow_dashboard_login?: boolean | null;
             allow_idp_initiated?: boolean | null;
-            allowed_redirect_hosts?: string | null;
+            allowed_redirect_hosts?: string[] | null;
             attribute_mapping?: Record<string, never> | null;
             auto_create_users?: boolean | null;
             certificate?: string | null;
             /** Format: date-time */
             created_at?: string | null;
             default_role?: string | null;
-            denied_groups?: string | null;
+            denied_groups?: string[] | null;
             display_name?: string | null;
             enabled?: boolean | null;
             entity_id: string;
@@ -4543,8 +4578,8 @@ export interface components {
             idp_slo_url?: string | null;
             name: string;
             private_key?: string | null;
-            required_groups?: string | null;
-            required_groups_all?: string | null;
+            required_groups?: string[] | null;
+            required_groups_all?: string[] | null;
             source?: string | null;
             sp_certificate?: string | null;
             sp_private_key_encrypted?: string | null;
@@ -4588,7 +4623,7 @@ export interface components {
             tenant_id?: string | null;
         };
         "auth.service_keys": {
-            allowed_namespaces?: string | null;
+            allowed_namespaces?: string[] | null;
             /** Format: date-time */
             created_at?: string | null;
             /** Format: uuid */
@@ -4618,7 +4653,7 @@ export interface components {
             revoked_at?: string | null;
             /** Format: uuid */
             revoked_by?: string | null;
-            scopes?: string | null;
+            scopes?: string[] | null;
             /** Format: uuid */
             tenant_id?: string | null;
         };
@@ -4709,7 +4744,7 @@ export interface components {
         };
         "auth.users": {
             app_metadata?: Record<string, never> | null;
-            backup_codes?: string | null;
+            backup_codes?: string[] | null;
             /** Format: date-time */
             created_at?: string | null;
             email: string;
@@ -6409,6 +6444,48 @@ export interface operations {
                 };
             };
             /** @description Signup disabled or CAPTCHA/challenge verification failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    auth_signup_anonymous: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["AnonymousSignUpRequest"];
+            };
+        };
+        responses: {
+            /** @description Anonymous identity created with a session */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnonymousSignUpResponse"];
+                };
+            };
+            /** @description Invalid request body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Anonymous sign-in is disabled on this instance */
             403: {
                 headers: {
                     [name: string]: unknown;
