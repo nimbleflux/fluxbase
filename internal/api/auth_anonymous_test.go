@@ -53,6 +53,8 @@ func TestSignUpAnonymous(t *testing.T) {
 		} `json:"user"`
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
+		// The SDK's AnonymousSignInResponse declares is_anonymous as required.
+		IsAnonymous *bool `json:"is_anonymous"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(body), &resp))
 
@@ -65,6 +67,11 @@ func TestSignUpAnonymous(t *testing.T) {
 		assert.Equal(t, true, resp.User.AppMetadata["is_anonymous"])
 		assert.NotEmpty(t, resp.AccessToken)
 		assert.NotEmpty(t, resp.RefreshToken)
+	})
+
+	t.Run("the response body carries is_anonymous", func(t *testing.T) {
+		require.NotNil(t, resp.IsAnonymous, "is_anonymous must be present, not undefined")
+		assert.True(t, *resp.IsAnonymous)
 	})
 
 	t.Run("the access token carries the is_anonymous claim", func(t *testing.T) {

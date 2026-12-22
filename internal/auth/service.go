@@ -274,6 +274,9 @@ type SignUpResponse struct {
 	RefreshToken              string `json:"refresh_token,omitempty"`
 	ExpiresIn                 int64  `json:"expires_in,omitempty"` // seconds
 	RequiresEmailVerification bool   `json:"requires_email_verification,omitempty"`
+	// IsAnonymous is set by the anonymous sign-in endpoint. The SDK's
+	// AnonymousSignInResponse promises it.
+	IsAnonymous bool `json:"is_anonymous,omitempty"`
 }
 
 // SignInAnonymouslyRequest carries the optional user metadata for an
@@ -350,6 +353,7 @@ func (s *Service) SignInAnonymously(ctx context.Context, req SignInAnonymouslyRe
 		AccessToken:  accessToken,
 		RefreshToken: refreshToken,
 		ExpiresIn:    int64(s.config.JWTExpiry.Seconds()),
+		IsAnonymous:  true,
 	}, nil
 }
 
