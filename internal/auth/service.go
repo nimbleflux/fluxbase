@@ -276,6 +276,83 @@ type SignUpResponse struct {
 	RequiresEmailVerification bool   `json:"requires_email_verification,omitempty"`
 }
 
+// SignInAnonymouslyRequest carries the optional user metadata for an
+// anonymous sign-in (Supabase parity: signInAnonymously({ data })).
+type SignInAnonymouslyRequest struct {
+	UserMetadata map[string]interface{} `json:"data,omitempty"`
+}
+
+// ErrAnonymousSigninDisabled is returned when anonymous sign-in is disabled
+var ErrAnonymousSigninDisabled = errors.New("anonymous sign-in is disabled")
+
+// SignInAnonymously creates a temporary user identity with no email or
+// password (Supabase parity: signInAnonymously). The user row carries a
+// synthetic email (the column is NOT NULL and the address cannot receive
+// mail), app_metadata marks the identity anonymous, and the session is a
+// normal one: the claims carry role "authenticated" plus an is_anonymous
+// flag that survives refreshes. Converting to a real account means setting
+// a real email and password later.
+func (s *Service) SignInAnonymously(ctx context.Context, req SignInAnonymouslyRequest) (*SignUpResponse, error) {
+	if !s.config.IsAnonymousSigninEnabled() {
+		return nil, ErrAnonymousSigninDisabled
+	}
+
+	// A random secret backs the row's password hash: the account cannot be
+	// signed into with credentials until a real email and password are set.
+	randomSecret, tokenErr := GeneratePasswordResetToken()
+	if tokenErr != nil {
+		return nil, fmt.Errorf("failed to generate anonymous secret: %w", tokenErr)
+	}
+	hashedPassword, err := s.passwordHasher.HashPassword(randomSecret)
+	if err != nil {
+		return nil, fmt.Errorf("failed to hash password: %w", err)
+	}
+
+	anonID, tokenErr2 := GeneratePasswordResetToken()
+	if tokenErr2 != nil {
+		return nil, fmt.Errorf("failed to generate anonymous id: %w", tokenErr2)
+	}
+	syntheticEmail := "anon-" + anonID + "@anonymous.invalid"
+	user, err := s.userRepo.Create(ctx, CreateUserRequest{
+		Email: syntheticEmail,
+		// Server-set, like Supabase's provider=anonymous: the JWT claims
+		// derive is_anonymous from this, so refreshes keep the flag until
+		// the identity is converted.
+		AppMetadata: map[string]interface{}{
+			"provider":     "anonymous",
+			"providers":    []string{"anonymous"},
+			"is_anonymous": true,
+		},
+		UserMetadata: req.UserMetadata,
+	}, hashedPassword)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create anonymous user: %w", err)
+	}
+
+	accessToken, refreshToken, _, err := s.jwtManager.GenerateTokenPair(
+		user.ID,
+		user.Email,
+		user.Role,
+		user.UserMetadata,
+		user.AppMetadata,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate tokens: %w", err)
+	}
+
+	expiresAt := time.Now().Add(s.config.RefreshExpiry)
+	if _, err := s.sessionRepo.Create(ctx, user.ID, accessToken, refreshToken, expiresAt); err != nil {
+		return nil, fmt.Errorf("failed to create session: %w", err)
+	}
+
+	return &SignUpResponse{
+		User:         user,
+		AccessToken:  accessToken,
+		RefreshToken: refreshToken,
+		ExpiresIn:    int64(s.config.JWTExpiry.Seconds()),
+	}, nil
+}
+
 // SignUp registers a new user with email and password
 func (s *Service) SignUp(ctx context.Context, req SignUpRequest) (*SignUpResponse, error) {
 	// Check if signup is enabled from database settings (with fallback to config)

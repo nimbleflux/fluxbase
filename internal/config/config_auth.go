@@ -44,6 +44,11 @@ type AuthConfig struct {
 	// Default: true
 	AllowUserClientKeys bool `mapstructure:"allow_user_client_keys"`
 
+	// AnonymousSigninEnabled controls POST /auth/signup/anonymous (Supabase
+	// parity: signInAnonymously). Enabled by default, like Supabase; nil means
+	// enabled so a zero-value config matches the shipped default.
+	AnonymousSigninEnabled *bool `mapstructure:"anonymous_signin_enabled"`
+
 	// OAuthStateStorage configures how OAuth state tokens are stored.
 	// "memory" - In-memory storage (default, single-instance only)
 	// "database" - PostgreSQL storage (required for multi-instance deployments)
@@ -180,6 +185,12 @@ func (ac *AuthConfig) Validate() error {
 	}
 
 	return nil
+}
+
+// IsAnonymousSigninEnabled reports whether anonymous sign-in is on. nil
+// (unset) means enabled.
+func (ac *AuthConfig) IsAnonymousSigninEnabled() bool {
+	return ac.AnonymousSigninEnabled == nil || *ac.AnonymousSigninEnabled
 }
 
 // validateRedirectOrigin checks one entry of allowed_redirect_origins: "*" or an

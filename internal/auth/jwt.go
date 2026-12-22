@@ -173,6 +173,10 @@ func (m *JWTManager) GenerateAccessToken(userID, email, role string, userMetadat
 		TenantID:        options.tenantID,
 		TenantRole:      options.tenantRole,
 		IsInstanceAdmin: options.isInstanceAdmin,
+		// Anonymous is derived from the user row's app_metadata so the claim
+		// survives refreshes and disappears when the user converts to a real
+		// account (Supabase parity: signInAnonymously).
+		IsAnonymous: isAnonymousAppMetadata(appMetadata),
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    m.issuer,
 			Audience:  []string{"fluxbase"},
@@ -262,6 +266,17 @@ type TenantTokenOptions struct {
 }
 
 // GenerateAccessTokenWithTenant generates a new access token with tenant context
+// isAnonymousAppMetadata reports whether the metadata marks the identity as
+// anonymous (set server-side on anonymous sign-in, cleared on conversion).
+func isAnonymousAppMetadata(metadata any) bool {
+	m, ok := metadata.(map[string]any)
+	if !ok {
+		return false
+	}
+	v, ok := m["is_anonymous"].(bool)
+	return ok && v
+}
+
 func (m *JWTManager) GenerateAccessTokenWithTenant(userID, email, role string, userMetadata, appMetadata any, tenantOpts TenantTokenOptions) (string, *TokenClaims, error) {
 	now := time.Now()
 	sessionID := uuid.New().String()

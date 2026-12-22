@@ -45,6 +45,7 @@ func (s *Server) buildAuthRouteDeps() *routes.AuthDeps {
 		CheckCaptcha:              s.Auth.Handler.CheckCaptcha,
 		GetAuthConfig:             s.Auth.Handler.GetAuthConfig,
 		SignUp:                    s.Auth.Handler.SignUp,
+		SignUpAnonymous:           s.Auth.Handler.SignUpAnonymous,
 		SignIn:                    s.Auth.Handler.SignIn,
 		RefreshToken:              s.Auth.Handler.RefreshToken,
 		SendMagicLink:             s.Auth.Handler.SendMagicLink,

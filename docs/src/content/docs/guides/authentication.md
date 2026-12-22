@@ -245,11 +245,29 @@ if (data) window.location.href = data.url;
 
 ## Anonymous Authentication
 
-Anonymous access uses the `anon` role, activated by making requests with the publishable/anon client key (no user JWT). There is no `signInAnonymously` endpoint — anonymous requests are simply unauthenticated requests scoped by RLS policies written for the `anon` role.
+Two mechanisms, for different needs:
 
-:::note
-Anonymous sessions are not upgraded to authenticated accounts automatically. Users must sign up separately; link any anon-created data via a shared identifier if you need continuity.
-:::
+**Anonymous sign-in** (`signInAnonymously`, Supabase parity) creates a real
+user identity without email or password — useful for guest flows that need RLS-
+scoped storage before the user signs up. The identity carries a synthetic
+email (`anon-…@anonymous.invalid`, cannot receive mail) and the session's JWT
+carries role `authenticated` plus an `is_anonymous` claim (the claim survives
+refreshes; RLS policies can read it from the JWT's `app_metadata.is_anonymous`).
+Converting to a permanent account means setting a real email and password on
+the identity afterward.
+
+```typescript
+const { data, error } = await client.auth.signInAnonymously({
+  data: { guest: true }, // optional user metadata
+});
+```
+
+Disabled with `FLUXBASE_AUTH_ANONYMOUS_SIGNIN_ENABLED=false` (enabled by
+default, like Supabase); the endpoint is rate-limited like signup.
+
+**Key-based anonymous access** is the separate, unauthenticated mechanism:
+requests carrying only the publishable/anon client key run as the `anon` role,
+scoped by RLS policies written for that role. No identity is created.
 
 ## Two-Factor Authentication
 

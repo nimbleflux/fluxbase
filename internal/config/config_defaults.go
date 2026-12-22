@@ -78,6 +78,8 @@ func setDefaults() {
 	viper.SetDefault("auth.bcrypt_cost", 10)
 	viper.SetDefault("auth.signup_enabled", true) // Default to enabled to allow user registration
 	viper.SetDefault("auth.magic_link_enabled", true)
+	// Registered so FLUXBASE_AUTH_ANONYMOUS_SIGNIN_ENABLED is picked up.
+	viper.SetDefault("auth.anonymous_signin_enabled", true)
 	viper.SetDefault("auth.totp_issuer", "Fluxbase") // Default issuer name for 2FA TOTP (shown in authenticator apps)
 	// Registered empty so FLUXBASE_AUTH_ALLOWED_REDIRECT_ORIGINS is picked up
 	viper.SetDefault("auth.allowed_redirect_origins", []string{})

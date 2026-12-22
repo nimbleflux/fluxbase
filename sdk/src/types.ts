@@ -97,6 +97,8 @@ export interface AuthSession {
   refresh_token: string;
   expires_in: number;
   expires_at?: number;
+  /** True for sessions created by signInAnonymously */
+  is_anonymous?: boolean;
 }
 
 export interface User {
@@ -1082,6 +1084,16 @@ export interface VerifyMagicLinkRequest {
 // Anonymous Auth Types
 export interface AnonymousSignInResponse extends AuthResponse {
   is_anonymous: boolean;
+}
+
+/**
+ * Options for signInAnonymously (Supabase parity)
+ */
+export interface SignInAnonymouslyOptions {
+  /**
+   * User metadata to attach to the anonymous identity
+   */
+  data?: Record<string, unknown>;
 }
 
 // OAuth Types

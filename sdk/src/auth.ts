@@ -6,6 +6,8 @@ import type { FluxbaseFetch } from "./fetch";
 import type {
   AuthResponse,
   AuthResponseData,
+  AnonymousSignInResponse,
+  SignInAnonymouslyOptions,
   AuthSession,
   SignInBody,
   SignInCredentials,
@@ -412,6 +414,32 @@ export class FluxbaseAuth {
 
       // Email confirmation required - return user without session
       return { user: response.user, session: null };
+    });
+  }
+
+  /**
+   * Sign in anonymously (Supabase parity)
+   * Creates a temporary user identity with no email or password. The session
+   * behaves like any other authenticated session, with an `is_anonymous` JWT
+   * claim; convert the identity later by setting a real email and password.
+   * @param options - Optional user metadata ({@link SignInAnonymouslyOptions.data})
+   * @returns Promise with the user and session
+   */
+  async signInAnonymously(options?: SignInAnonymouslyOptions): Promise<FluxbaseResponse<AnonymousSignInResponse>> {
+    return wrapAsync(async () => {
+      const response = await this.fetch.post<AnonymousSignInResponse>(
+        "/api/v1/auth/signup/anonymous",
+        options?.data ? { data: options.data } : {},
+      );
+
+      const session: AuthSession = {
+        ...response,
+        is_anonymous: true,
+        expires_at: Date.now() + response.expires_in * 1000,
+      };
+
+      this.setSessionInternal(session);
+      return response;
     });
   }
 

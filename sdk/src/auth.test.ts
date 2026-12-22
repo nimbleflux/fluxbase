@@ -1137,10 +1137,41 @@ describe("FluxbaseAuth", () => {
 
   describe("Anonymous Authentication", () => {
     describe("signInAnonymously()", () => {
-      it("is not exposed: the server has no anonymous sign-in endpoint", () => {
-        expect(
-          (auth as unknown as Record<string, unknown>).signInAnonymously
-        ).toBeUndefined();
+      it("creates an anonymous session", async () => {
+        const response = {
+          user: { id: "anon-1", email: "anon-x@anonymous.invalid" },
+          access_token: "anon-token",
+          refresh_token: "anon-refresh",
+          expires_in: 3600,
+          is_anonymous: true,
+        };
+        vi.mocked(mockFetch.post).mockResolvedValue(response);
+
+        const result = await auth.signInAnonymously({ data: { guest: true } });
+
+        expect(mockFetch.post).toHaveBeenCalledWith(
+          "/api/v1/auth/signup/anonymous",
+          { data: { guest: true } },
+        );
+        expect(result.data?.is_anonymous).toBe(true);
+        expect((await auth.getSession()).data?.session?.is_anonymous).toBe(true);
+      });
+
+      it("posts an empty body without options", async () => {
+        vi.mocked(mockFetch.post).mockResolvedValue({
+          user: { id: "anon-2", email: "anon-y@anonymous.invalid" },
+          access_token: "t",
+          refresh_token: "r",
+          expires_in: 3600,
+          is_anonymous: true,
+        });
+
+        await auth.signInAnonymously();
+
+        expect(mockFetch.post).toHaveBeenCalledWith(
+          "/api/v1/auth/signup/anonymous",
+          {},
+        );
       });
     });
   });

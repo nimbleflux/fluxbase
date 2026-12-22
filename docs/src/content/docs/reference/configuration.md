@@ -364,6 +364,7 @@ Environment variables take precedence over configuration file values.
 | `FLUXBASE_AUTH_BCRYPT_COST`            | Bcrypt cost factor (4-31)              | `10`            | `10`, `12`                |
 | `FLUXBASE_AUTH_SIGNUP_ENABLED`         | Enable user registration               | `true`          | `true`, `false`           |
 | `FLUXBASE_AUTH_MAGIC_LINK_ENABLED`     | Enable magic link auth                 | `true`          | `true`, `false`           |
+| `FLUXBASE_AUTH_ANONYMOUS_SIGNIN_ENABLED` | Enable anonymous sign-in (guest identities, Supabase `signInAnonymously` parity) | `true` | `true`, `false` |
 | `FLUXBASE_AUTH_TOTP_ISSUER`            | 2FA TOTP issuer name                   | `Fluxbase`      | `MyApp`                   |
 | `FLUXBASE_AUTH_ALLOW_USER_CLIENT_KEYS` | Allow users to create API client keys  | `false`          | `true`, `false`           |
 | `FLUXBASE_AUTH_OAUTH_STATE_STORAGE`   | OAuth state storage backend            | `memory`         | `memory`, `database`      |
