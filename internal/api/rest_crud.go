@@ -286,39 +286,10 @@ func (h *RESTHandler) makePostHandler(table database.TableInfo) fiber.Handler {
 					conflictTarget,
 				)
 			} else {
-				// Build UPDATE SET clause (all columns except conflict target)
-				updateClauses := make([]string, 0)
-
-				if keepMissingValues {
-					// missing=default: update only the columns the payload provided
-					for i, col := range columns {
-						// Skip columns that are part of the conflict target (use unquoted name for comparison)
-						if !h.isInConflictTarget(columnNames[i], conflictTargetColumns) {
-							// col is already quoted
-							updateClauses = append(updateClauses, fmt.Sprintf("%s = EXCLUDED.%s", col, col))
-						}
-					}
-				} else {
-					// PostgREST default: missing columns are set to NULL
-					for _, tableCol := range table.Columns {
-						if h.isInConflictTarget(tableCol.Name, conflictTargetColumns) {
-							continue
-						}
-						quotedCol := quoteIdentifier(tableCol.Name)
-						provided := false
-						for _, providedCol := range columnNames {
-							if providedCol == tableCol.Name {
-								provided = true
-								break
-							}
-						}
-						if provided {
-							updateClauses = append(updateClauses, fmt.Sprintf("%s = EXCLUDED.%s", quotedCol, quotedCol))
-						} else {
-							updateClauses = append(updateClauses, fmt.Sprintf("%s = NULL", quotedCol))
-						}
-					}
-				}
+				// UPDATE SET: every column outside the conflict target (missing
+				// ones to NULL), or only the provided ones with missing=default.
+				// See upsertSetClauses.
+				updateClauses := upsertSetClauses(table, columnNames, conflictTargetColumns, keepMissingValues)
 
 				if len(updateClauses) > 0 {
 					query += fmt.Sprintf(
