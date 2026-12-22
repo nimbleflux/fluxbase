@@ -28,6 +28,11 @@ func (m *mockStore) Get(ctx context.Context, key string) (int64, time.Time, erro
 	return m.count, m.expiresAt, nil
 }
 
+func (m *mockStore) Add(ctx context.Context, key string, delta int64, expiration time.Duration) (int64, error) {
+	m.count += delta
+	return m.count, nil
+}
+
 func (m *mockStore) Increment(ctx context.Context, key string, expiration time.Duration) (int64, error) {
 	m.incrementBy++
 	m.count++

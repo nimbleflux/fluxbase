@@ -934,6 +934,15 @@ Restrict database operations to prevent data modification:
 - Total tokens consumed exceeded `@fluxbase:token-budget`
 - Monitor usage via admin API and increase if needed
 
+### Where the counters live
+
+Per-user request and token counters live in the rate limit backend
+configured under `scaling.backend` — `local` (the default, per-process
+memory), `postgres` or `redis`. With `postgres` or `redis`, the counters
+survive a restart and are shared across replicas; with `local`, they are
+per-instance and reset when the server restarts. The chat counters use
+the same backend as the rest of the platform's rate limiting.
+
 ### Provider Configuration
 
 **"No AI provider configured" error:**

@@ -148,6 +148,13 @@ func (m *AIModule) Init(ctx context.Context, registry *ServiceRegistry) error {
 		}
 
 		aiChatHandler = ai.NewChatHandler(db, aiStorage, aiConversations, aiMetrics, &cfg.AI, embeddingService, loggingSvc)
+		// Quotas live in the configured ratelimit backend (memory,
+		// PostgreSQL or Redis) when one is wired, so per-user counters
+		// survive a restart and are shared across replicas. Without one,
+		// the handler keeps its in-memory limiter.
+		if registry.RateLimiter != nil {
+			aiChatHandler.SetChatLimiter(ai.NewStoreChatbotLimiter(registry.RateLimiter))
+		}
 		if reranker != nil {
 			aiChatHandler.SetReranker(reranker, cfg.AI.RerankTopN)
 		}

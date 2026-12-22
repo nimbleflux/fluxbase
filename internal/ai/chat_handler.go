@@ -24,6 +24,20 @@ import (
 	"github.com/nimbleflux/fluxbase/internal/observability"
 )
 
+// chatLimiter is the quota surface a chat turn consumes. The in-memory
+// ChatbotLimiter serves single-instance deployments; the store-backed one
+// in chatbot_limiter_store.go serves multi-replica deployments through the
+// configured ratelimit backend (memory, PostgreSQL or Redis).
+type chatLimiter interface {
+	WithinRateLimit(chatbotID, userID string, limit int) bool
+	CheckRateLimit(chatbotID, userID string, limit int) bool
+	WithinDailyRequestLimit(chatbotID, userID string, limit int) bool
+	CheckDailyRequestLimit(chatbotID, userID string, limit int) bool
+	CheckDailyTokenBudget(chatbotID, userID string, budget, tokensToAdd int) bool
+	AddTokenUsage(chatbotID, userID string, tokens int)
+	GetDailyUsage(chatbotID, userID string, requestsLimit, tokensLimit int) DailyUsage
+}
+
 // ChatHandler handles WebSocket chat connections
 type ChatHandler struct {
 	storage         *Storage
@@ -45,7 +59,7 @@ type ChatHandler struct {
 	// serving the previous default until the process restarts.
 	defaultProviderID string
 	providersMu       sync.RWMutex
-	limiter           *ChatbotLimiter
+	limiter           chatLimiter
 	// embeddingService is retained for the response cache question
 	// embeddings; may be nil when vector search is not configured.
 	embeddingService *EmbeddingService
@@ -95,6 +109,15 @@ func NewChatHandler(
 		providers:        make(map[string]Provider),
 		limiter:          NewChatbotLimiter(),
 		embeddingService: embeddingService,
+	}
+}
+
+// SetChatLimiter replaces the handler's quota limiter. The AI module calls
+// it with the store-backed limiter when a ratelimit backend is configured,
+// so per-user quotas survive restarts and are shared across replicas.
+func (h *ChatHandler) SetChatLimiter(limiter chatLimiter) {
+	if limiter != nil {
+		h.limiter = limiter
 	}
 }
 
