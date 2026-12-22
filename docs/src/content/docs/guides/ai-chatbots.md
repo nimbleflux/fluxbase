@@ -224,7 +224,7 @@ Create a chatbot file (e.g., `chatbots/my-assistant/index.ts`):
  * @fluxbase:max-tokens 4096
  * @fluxbase:temperature 0.7
  * @fluxbase:persist-conversations true
- * @fluxbase:conversation-ttl 24
+ * @fluxbase:conversation-ttl 24h
  * @fluxbase:max-turns 50
  * @fluxbase:rate-limit 20/min
  * @fluxbase:daily-limit 500
@@ -296,7 +296,7 @@ Available metadata annotations:
 | `@fluxbase:temperature`              | LLM temperature (0.0-2.0)                                                                                                                                | `0.7`                     |
 | `@fluxbase:response-language`        | Response language: `auto` (match user), ISO code, or name                                                                                                | `auto`                    |
 | `@fluxbase:persist-conversations`    | Save conversation history                                                                                                                                | `false`                   |
-| `@fluxbase:conversation-ttl`         | Conversation TTL in hours                                                                                                                                | `24`                      |
+| `@fluxbase:conversation-ttl`         | How long a conversation is kept. A bare number is hours; `24h`, `90m`, `30 days`, `2 weeks` are also accepted. An unreadable value is logged and the default is kept. | `24h`                     |
 | `@fluxbase:max-turns`                | Max messages in conversation                                                                                                                             | `50`                      |
 | `@fluxbase:rate-limit`               | Requests per minute (write as `N/min`)                                                                                                                   | `20`                      |
 | `@fluxbase:daily-limit`              | Requests per day                                                                                                                                         | `500`                     |
