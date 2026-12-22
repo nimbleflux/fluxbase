@@ -78,12 +78,9 @@ services:
 
   # Fluxbase API
   #
-  # Image variants (set FLUXBASE_VERSION in .env to switch):
-  #   <version>        full image (default): debian-slim with Tesseract OCR and
-  #                    libvips image transformations.
-  #   <version>-lite   smaller distroless image without OCR or image
-  #                    transforms. Capabilities self-disable at runtime.
-  #                    e.g. FLUXBASE_VERSION=2026.8.7-lite
+  # One image is published per release: distroless (no shell), with Tesseract
+  # OCR and libvips image transformations. Set FLUXBASE_VERSION in .env to pin
+  # a release.
   fluxbase:
     image: ghcr.io/nimbleflux/fluxbase:${FLUXBASE_VERSION:-2026.12.3}
     container_name: fluxbase
@@ -535,7 +532,8 @@ services:
     healthcheck:
       # The server probes its own liveness endpoint (/livez, no database access,
       # so the container is not flagged unhealthy during a Postgres outage).
-      # Works for both image variants: the lite image ships no shell or wget.
+      # The image ships no shell, curl or wget, so the server's own subcommand
+      # is the only probe that runs inside it.
       test: ["CMD", "fluxbase-server", "healthcheck"]
       interval: 30s
       timeout: 10s

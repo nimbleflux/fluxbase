@@ -305,7 +305,8 @@ services:
     restart: unless-stopped
     healthcheck:
       # The server probes its own liveness endpoint (/livez, no database access).
-      # Works for both image variants: the lite image ships no shell or wget.
+      # The image ships no shell, curl or wget, so the server's own subcommand
+      # is the only probe that runs inside it.
       test: ["CMD", "fluxbase-server", "healthcheck"]
       interval: 30s
       timeout: 5s

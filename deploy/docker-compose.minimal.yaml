@@ -19,8 +19,7 @@ services:
     networks:
       - fluxbase
 
-  # Image variants: use the default (full) tag, or set FLUXBASE_VERSION to
-  # <version>-lite for the smaller distroless image (no OCR/image transforms).
+  # One image is published per release; set FLUXBASE_VERSION to pin one.
   fluxbase:
     image: ghcr.io/nimbleflux/fluxbase:${FLUXBASE_VERSION:-2026.12.3}
     container_name: fluxbase
@@ -62,7 +61,8 @@ services:
     healthcheck:
       # The server probes its own liveness endpoint (/livez is process-only, so
       # the container is not flagged unhealthy during a Postgres outage).
-      # Works for both image variants: the lite image ships no shell or wget.
+      # The image ships no shell, curl or wget, so the server's own subcommand
+      # is the only probe that runs inside it.
       test: ["CMD", "fluxbase-server", "healthcheck"]
       interval: 30s
       timeout: 10s

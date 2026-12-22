@@ -55,19 +55,14 @@ extraDeploy: []
 ## @param image.pullPolicy Fluxbase image pull policy
 ## @param image.pullSecrets Fluxbase image pull secrets
 ##
-## Image variants:
-##   <version>        full (default): debian-slim with a shell, Tesseract OCR
-##                    and libvips image transformations. Both can be dropped
-##                    when building the image (WITH_OCR=false / WITH_VIPS=false).
-##   <version>-lite   smaller distroless image without a shell, OCR, or image
-##                    transforms. Capabilities self-disable at runtime.
-##                    To use it, set tag to e.g. "2026.8.7-lite".
+## One image is published per release: distroless (no shell or package
+## manager), running as uid/gid 1000, with Tesseract OCR and libvips image
+## transformations.
 ##
 image:
   registry: ghcr.io
   repository: nimbleflux/fluxbase
   # Overrides the image tag whose default is the chart appVersion.
-  # Use "<version>-lite" for the smaller distroless image.
   tag: ""
   digest: ""
   ## Specify a imagePullPolicy
@@ -1108,8 +1103,7 @@ podSecurityContext:
 containerSecurityContext:
   enabled: true
   seLinuxOptions: null
-  # The default (full) image runs as uid/gid 1000 (debian user "fluxbase").
-  # For the -lite image (distroless, uid/gid 65532) override both to 65532.
+  # The image runs as uid/gid 1000, which owns its data directories.
   runAsUser: 1000
   runAsGroup: 1000
   runAsNonRoot: true

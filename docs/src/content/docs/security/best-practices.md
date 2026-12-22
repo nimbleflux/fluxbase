@@ -1013,30 +1013,18 @@ spec:
                 - ALL
 ```
 
-### 6. Choose the Smallest Image That Covers Your Features
+### 6. Run the Image as Published: Distroless
 
-Both published image variants run as a non-root user. They differ in what an
-attacker could use after a compromise:
-
-| | `:latest` (full) | `:latest-lite` |
-| --- | --- | --- |
-| Base | Debian bookworm-slim | distroless |
-| Shell, package manager | yes | no |
-| OCR and image-processing libraries | yes | no |
-| Download size (amd64) | ~185 MB | ~95 MB |
-
-Use `-lite` when you do not need OCR for knowledge-base ingestion or storage
-image transformations. It has no shell and no package manager, and it leaves
-out the image-processing C libraries, which removes both common
-post-exploitation tools and most of the system packages that carry CVEs.
-Unavailable features self-disable at startup and are reported as disabled by
-the API (for example `GET /api/v1/storage/config/transforms`).
+Fluxbase publishes one image per release. It runs as a non-root user (uid/gid
+1000) on a distroless base: there is no shell and no package manager for an
+attacker to use after a compromise, and the system packages that carry most
+CVEs are absent. The download is about 155 MiB on amd64.
 
 The trade-off is operability: `docker exec <container> sh` does not work, so
 debug with `docker debug`, `kubectl debug`, or the structured logs and metrics.
-Health checks need no shell: both images ship a built-in probe
+Health checks need no shell: the image ships a built-in probe
 (`fluxbase-server healthcheck`), and the Helm chart's probes are plain HTTP
-GETs. See [Docker deployment: image variants](/deployment/docker/#image-variants).
+GETs. See [Docker deployment: the image](/deployment/docker/#image-variants).
 
 ---
 

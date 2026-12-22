@@ -44,8 +44,8 @@ This gives you three build modes:
 | `make` target | Tags | Needs C media libs | Result |
 | --- | --- | --- | --- |
 | `make build` (default) | `ocr` | Tesseract + Leptonica | OCR works; image transforms unavailable |
-| `make build-full` | `ocr vips` | Tesseract + Leptonica + libvips | OCR **and** image transforms work (matches the full Docker image) |
-| `make build-lite` | _(none)_ | _none_ | No C media deps; OCR and transforms self-disable (matches the lite Docker image) |
+| `make build-full` | `ocr vips` | Tesseract + Leptonica + libvips | OCR **and** image transforms work (the published Docker image) |
+| `make build-lite` | _(none)_ | _none_ | No C media deps; OCR and transforms self-disable (local builds only) |
 
 ## Prerequisites
 
@@ -142,7 +142,7 @@ make build
 #       — also `brew install vips` first
 make build-full
 
-# Lite: no C media dependencies at all (matches the lite Docker image)
+# No C media dependencies at all (neither OCR nor transforms)
 make build-lite
 
 # Override tags directly if you need something custom
@@ -266,4 +266,5 @@ capabilities endpoint (`ocr_available`) — see
   return an error. Digital-native files and OCR on text PDFs are unaffected.
   See [Image Transformations](../../guides/image-transformations/).
 - **Neither tag** — the server is fully functional for everything except OCR
-  ingestion and image transforms. This is exactly the [lite Docker image](../../deployment/docker/#image-variants).
+  ingestion and image transforms. The published [Docker image](../../deployment/docker/#image-variants)
+  is built with both tags, so only a local build behaves this way.
