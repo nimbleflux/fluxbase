@@ -146,6 +146,12 @@ jobs:
               - 'Dockerfile.docs'
               - 'docker-compose.yml'
               - '.dockerignore'
+              # The natives closure decides what the distroless image contains.
+              - 'deploy/docker/**'
+              # Setup Smoke builds the image and boots this stack with these.
+              - 'deploy/docker-compose.smoke.yml'
+              - 'deploy/generate-keys.sh'
+              - 'scripts/smoke-test.sh'
               # Also feeds docker-docs: a change to the link-check config
               # has to run the link check.
               - '.lychee.toml'
