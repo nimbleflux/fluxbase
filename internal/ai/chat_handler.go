@@ -397,6 +397,17 @@ func (h *ChatHandler) handleConnection(c *websocket.Conn) {
 	// memory; the websocket library applies no limit of its own. A message
 	// over the cap fails the read and the library closes with 1009.
 	c.SetReadLimit(h.maxMessageSize())
+
+	// The websocket wrapper runs this handler on a hijacked connection and
+	// tells the HTTP server to leave hijacked connections alone, so nothing
+	// closes the socket once the handler returns. Until now nothing did:
+	// every chat connection that ended, by the client closing it or by a
+	// failed read, stayed half-open on the server until the process did.
+	defer func() {
+		_ = c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(writeWait))
+		_ = c.Close()
+	}()
+
 	h.serveConnection(c, h.newChatContext(c))
 }
 
@@ -453,6 +464,8 @@ func (h *ChatHandler) serveConnection(c *websocket.Conn, chatCtx *ChatContext) {
 	queue := make(chan *ClientMessage, maxQueuedMessages)
 	workerDone := make(chan struct{})
 	go h.turnWorker(chatCtx, queue, workerDone)
+	stopKeepalive := h.startKeepalive(c, chatCtx)
+	// Stopped in reverse order: pings, then the counter, then the worker.
 	// Cancelling the connection's context stops the worker wherever it is.
 	defer func() {
 		chatCtx.Cancel()
@@ -464,11 +477,16 @@ func (h *ChatHandler) serveConnection(c *websocket.Conn, chatCtx *ChatContext) {
 			h.metrics.UpdateAIWebSocketConnections(-1)
 		}
 	}()
+	defer stopKeepalive()
 
 	for {
 		_, msgBytes, err := c.ReadMessage()
 		if err != nil {
-			if !isExpectedClose(err) {
+			switch {
+			case isExpectedClose(err):
+			case isPingTimeout(err):
+				log.Info().Interface("user_id", chatCtx.UserID).Msg("AI WebSocket connection closed: the client stopped answering pings")
+			default:
 				log.Error().Err(err).Msg("Error reading WebSocket message")
 			}
 			return

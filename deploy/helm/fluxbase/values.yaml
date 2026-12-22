@@ -527,6 +527,7 @@ config:
   ## @param config.ai.conversation_cache_ttl Conversation cache TTL
   ## @param config.ai.max_conversation_turns Max conversation turns
   ## @param config.ai.chat_max_message_size Max bytes of one inbound chat WebSocket message (default 1 MiB)
+  ## @param config.ai.chat_ping_interval How often an idle chat WebSocket is pinged, e.g. '30s' ('0s' disables it)
   ## @param config.ai.sync_allowed_ip_ranges IP ranges allowed for AI sync
   ## @param config.ai.provider_type AI provider type (if set, a read-only config-based provider is added)
   ## @param config.ai.provider_name AI provider name
@@ -559,6 +560,7 @@ config:
     conversation_cache_ttl: null
     max_conversation_turns: null
     chat_max_message_size: null
+    chat_ping_interval: null
     sync_allowed_ip_ranges: []
     # Provider configuration (if provider_type is set, a read-only config-based provider is added)
     provider_type: ""

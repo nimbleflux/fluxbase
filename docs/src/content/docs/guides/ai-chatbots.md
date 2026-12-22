@@ -906,6 +906,17 @@ Restrict database operations to prevent data modification:
 - Ensure JWT token is valid and not expired
 - Verify network allows WebSocket connections
 
+**Connection drops after a minute or so without traffic:**
+
+- The server keeps idle chat connections alive by pinging them every 30
+  seconds, which is what stops proxies and load balancers from closing them
+  as idle. A client that stops answering the pings is disconnected
+- The interval is `ai.chat_ping_interval`
+  (`FLUXBASE_AI_CHAT_PING_INTERVAL`); set it to `0` to turn the keepalive
+  off
+- A reverse proxy in front of Fluxbase should allow WebSocket connections
+  to stay idle for longer than that interval
+
 ### Rate Limit Errors
 
 **"Rate limit exceeded" error:**

@@ -2406,3 +2406,25 @@ func TestAIConfig_GetChatMaxMessageSize(t *testing.T) {
 	}
 	assert.ErrorContains(t, cfg.Validate(), "chat_max_message_size must not be negative")
 }
+
+// FLUXBASE_AI_CHAT_PING_INTERVAL only takes effect when the key has a
+// registered default (see TestLoad_AuthAllowedRedirectOriginsFromEnv).
+func TestAIConfig_ChatPingInterval(t *testing.T) {
+	// Unset takes the default; a configured 0 turns the keepalive off.
+	assert.Equal(t, time.Duration(0), (*AIConfig)(nil).GetChatPingInterval())
+	assert.Equal(t, time.Duration(0), (&AIConfig{}).GetChatPingInterval())
+	assert.Equal(t, 45*time.Second, (&AIConfig{ChatPingInterval: 45 * time.Second}).GetChatPingInterval())
+	assert.Error(t, (&AIConfig{ChatPingInterval: -time.Second}).Validate(), "a negative interval is a configuration error")
+
+	t.Setenv("FLUXBASE_AUTH_JWT_SECRET", "GJqclQcUNUUL8OFtyHPFrMlCkcGJZ+0cJ+sp_xrPjlc82RosltsS+6vZcXxtVCaeJPoKoDxMbnQ5LJXUx48+VqhDEgObZUH3Hru_vkU+rqT0LHEHDj_v8QfuSIEaojF2")
+	t.Setenv("FLUXBASE_ENCRYPTION_KEY", "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk")
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	assert.Equal(t, DefaultAIChatPingInterval, cfg.AI.GetChatPingInterval(), "unset takes the default")
+
+	t.Setenv("FLUXBASE_AI_CHAT_PING_INTERVAL", "0s")
+	cfg, err = Load()
+	require.NoError(t, err)
+	assert.Equal(t, time.Duration(0), cfg.AI.GetChatPingInterval(), "a configured 0 disables the keepalive")
+}

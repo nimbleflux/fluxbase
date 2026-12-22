@@ -839,6 +839,10 @@ spec:
             - name: FLUXBASE_AI_CHAT_MAX_MESSAGE_SIZE
               value: {{ .Values.config.ai.chat_max_message_size | quote }}
             {{- end }}
+            {{- if .Values.config.ai.chat_ping_interval }}
+            - name: FLUXBASE_AI_CHAT_PING_INTERVAL
+              value: {{ .Values.config.ai.chat_ping_interval | quote }}
+            {{- end }}
             {{- if .Values.config.ai.provider_type }}
             - name: FLUXBASE_AI_PROVIDER_TYPE
               value: {{ .Values.config.ai.provider_type | quote }}

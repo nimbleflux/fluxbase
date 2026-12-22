@@ -26,6 +26,12 @@ type AIConfig struct {
 	// exhaust server memory with a single large one.
 	ChatMaxMessageSize int64 `mapstructure:"chat_max_message_size"` // Default: 1 MiB, see DefaultAIChatMaxMessageSize
 
+	// ChatPingInterval is how often an idle AI chat WebSocket is pinged.
+	// The ping keeps the connection alive through proxies and load
+	// balancers that drop idle connections, and lets the server notice a
+	// client that went away without closing. 0 disables it.
+	ChatPingInterval time.Duration `mapstructure:"chat_ping_interval"` // Default: 30s, see DefaultAIChatPingInterval
+
 	// Provider Configuration (read-only in dashboard when set)
 	// If ProviderType is set, a config-based provider will be added to the list
 	ProviderType  string `mapstructure:"provider_type"`  // Provider type: openai, azure, ollama, anthropic
@@ -162,6 +168,9 @@ func (ac *AIConfig) Validate() error {
 	if ac.ChatMaxMessageSize < 0 {
 		return fmt.Errorf("chat_max_message_size must not be negative, got: %d", ac.ChatMaxMessageSize)
 	}
+	if ac.ChatPingInterval < 0 {
+		return fmt.Errorf("chat_ping_interval must not be negative (0 disables it), got: %s", ac.ChatPingInterval)
+	}
 
 	return nil
 }
@@ -177,4 +186,18 @@ func (ac *AIConfig) GetChatMaxMessageSize() int64 {
 		return ac.ChatMaxMessageSize
 	}
 	return DefaultAIChatMaxMessageSize
+}
+
+// DefaultAIChatPingInterval is the default interval between pings on an
+// idle AI chat WebSocket. Short enough for proxies with a 60 s idle
+// timeout, long enough to be no traffic to speak of.
+const DefaultAIChatPingInterval = 30 * time.Second
+
+// GetChatPingInterval returns how often an idle AI chat WebSocket is pinged,
+// or zero when the keepalive is off: no configuration, or a configured 0.
+func (ac *AIConfig) GetChatPingInterval() time.Duration {
+	if ac == nil {
+		return 0
+	}
+	return ac.ChatPingInterval
 }
