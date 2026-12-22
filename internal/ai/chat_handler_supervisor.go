@@ -158,7 +158,7 @@ func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContex
 		}
 	}
 
-	h.sendDone(chatCtx, ServerMessage{
+	doneMsg := ServerMessage{
 		Type:               "done",
 		ConversationID:     msg.ConversationID,
 		Usage:              &totalUsage,
@@ -166,7 +166,13 @@ func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContex
 		PageContext:        msg.PageContext,
 		MatchedIntentRules: state.MatchedIntentRules(),
 		Truncated:          state.FinalTruncated(),
-	})
+	}
+	if reportVal, ok := state.Get(VerifyReportKey); ok {
+		if report, ok := reportVal.(*VerifyReport); ok {
+			doneMsg.Verify = report.Summary()
+		}
+	}
+	h.sendDone(chatCtx, doneMsg)
 
 	// Record metrics
 	if h.metrics != nil {

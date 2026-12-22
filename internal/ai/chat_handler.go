@@ -252,6 +252,10 @@ type ServerMessage struct {
 	// token limit rather than finishing (finish_reason=length). The text is
 	// what the model produced; a client can offer "continue".
 	Truncated bool `json:"truncated,omitempty"`
+	// Verify is set on done events of investigative turns: the verifier's
+	// verdict on the answer's language and grounding, and whether a failed
+	// verdict was repaired. Omitted when the turn was not verified.
+	Verify *VerifySummary `json:"verify,omitempty"`
 	// DailyQuota carries the per-user remaining quota snapshot at turn end
 	// (Ask 2). Omitted when no daily limits are configured for the chatbot.
 	DailyQuota *DailyQuotaSnapshot `json:"daily_quota,omitempty"`

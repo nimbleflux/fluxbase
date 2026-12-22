@@ -274,7 +274,10 @@ func (n *synthesizerGateNode) Run(ctx context.Context, state *State) error {
 // ── Verifier gate node ───────────────────────────────────────────────────────
 
 // verifierGateNode runs the verifier only when the supervisor flagged the
-// turn as investigative. Non-investigative turns (chitchat) skip verification.
+// turn as investigative. Non-investigative turns (chitchat) skip
+// verification. A failed verdict gets one repair pass whose answer replaces
+// the original — acting on the verdict, which previously only travelled to
+// the turn's metadata where nothing read it.
 type verifierGateNode struct {
 	verifier *VerifierAgent
 	deps     *AgentDeps
@@ -288,5 +291,14 @@ func (n *verifierGateNode) Run(ctx context.Context, state *State) error {
 	if plan == nil || !plan.IsInvestigative {
 		return nil
 	}
-	return n.verifier.Run(ctx, state)
+	if err := n.verifier.Run(ctx, state); err != nil {
+		return err
+	}
+	reportVal, _ := state.Get(VerifyReportKey)
+	report, _ := reportVal.(*VerifyReport)
+	if report == nil || (report.LanguageOK && report.GroundingOK) {
+		return nil
+	}
+	n.verifier.Repair(ctx, state, report)
+	return nil
 }

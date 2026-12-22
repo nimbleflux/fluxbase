@@ -77,7 +77,7 @@ func (a *KBAgent) Run(ctx context.Context, state *State) error {
 	// final response in one shot.
 	maxTokens, temperature := resolveGenerationParams(chatbot, provider)
 
-	content, truncated, err := generateFinalAnswer(ctx, a.deps, state, "kb", model, maxTokens, temperature, messages)
+	content, truncated, err := generateFinalAnswer(ctx, a.deps, state, model, maxTokens, temperature, messages, streamFinalAnswer(state, chatbot))
 	if err != nil {
 		return fmt.Errorf("kb agent: %w", err)
 	}
@@ -357,7 +357,7 @@ func (a *ChatAgent) Run(ctx context.Context, state *State) error {
 
 	maxTokens, temperature := resolveGenerationParams(chatbot, provider)
 
-	content, truncated, err := generateFinalAnswer(ctx, a.deps, state, "chat", model, maxTokens, temperature, messages)
+	content, truncated, err := generateFinalAnswer(ctx, a.deps, state, model, maxTokens, temperature, messages, streamFinalAnswer(state, chatbot))
 	if err != nil {
 		return fmt.Errorf("chat agent: %w", err)
 	}
@@ -369,16 +369,15 @@ func (a *ChatAgent) Run(ctx context.Context, state *State) error {
 
 // generateFinalAnswer runs one specialist's answer-producing model call.
 //
-// When the turn's answer may be streamed (@fluxbase:stream, and the turn is
-// not investigative) the call streams and each delta goes to the client as
-// it arrives, which is most of the wait between question and answer. The
+// When the caller passes allowStream (the @fluxbase:stream gate, plus the
+// verifier's repair pass) the call streams and each delta goes to the client
+// as it arrives, which is most of the wait between question and answer. The
 // full text still lands in state for the conversation, the verifier and the
 // response cache. On a stream that fails before its first delta, the call
 // falls back to a non-streaming one; after that, the error goes up and the
 // turn sends content_reset before anything else is generated.
-func generateFinalAnswer(ctx context.Context, deps *AgentDeps, state *State, agentName, model string, maxTokens int, temperature float64, messages []Message) (string, bool, error) {
+func generateFinalAnswer(ctx context.Context, deps *AgentDeps, state *State, model string, maxTokens int, temperature float64, messages []Message, allowStream bool) (string, bool, error) {
 	provider := deps.Provider
-	chatbot := deps.Chatbot
 	req := &ChatRequest{
 		Messages:    messages,
 		Model:       model,
@@ -386,7 +385,7 @@ func generateFinalAnswer(ctx context.Context, deps *AgentDeps, state *State, age
 		Temperature: temperature,
 	}
 
-	if !streamFinalAnswer(state, chatbot) {
+	if !allowStream {
 		resp, err := provider.Chat(ctx, req)
 		if err != nil {
 			return "", false, err
