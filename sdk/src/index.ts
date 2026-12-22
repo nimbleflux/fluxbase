@@ -98,6 +98,10 @@ export { FluxbaseAdminRPC } from "./admin-rpc";
 // AI module
 export { FluxbaseAI, FluxbaseAIChat } from "./ai";
 export type { AIChatOptions, AIChatEvent, AIChatEventType } from "./ai";
+export type {
+  AIConfirmationRequest,
+  AIVerifySummary,
+} from "./types";
 
 // Knowledge Base module
 export { FluxbaseKnowledgeBase } from "./knowledge-base";

@@ -1,5 +1,9 @@
 import { useState, useEffect, useRef, useCallback, memo } from 'react'
-import { FluxbaseAIChat } from '@nimbleflux/fluxbase-sdk'
+import {
+  FluxbaseAIChat,
+  type AIChatEvent,
+  type AIConfirmationRequest,
+} from '@nimbleflux/fluxbase-sdk'
 import {
   Bot,
   Send,
@@ -10,6 +14,7 @@ import {
   User,
   Copy,
   Check,
+  ScrollText,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import type { AIChatbotSummary } from '@/lib/api'
@@ -54,6 +59,28 @@ interface QueryResultMetadata {
   summary: string
   rowCount: number
   data: Record<string, unknown>[]
+}
+
+interface TraceEntry {
+  id: number
+  time: Date
+  kind:
+    | 'plan'
+    | 'agent'
+    | 'tool_call'
+    | 'tool_result'
+    | 'query'
+    | 'progress'
+    | 'reset'
+    | 'confirmation'
+    | 'done'
+    | 'error'
+  label: string
+  detail?: string
+}
+
+interface PendingConfirmation {
+  request: AIConfirmationRequest
 }
 
 interface ChatMessage {
@@ -283,6 +310,13 @@ export function ChatbotTestDialog({
   const [isSending, setIsSending] = useState(false)
   const [isThinking, setIsThinking] = useState(false)
   const [currentProgress, setCurrentProgress] = useState<string | null>(null)
+  // Per-turn trace: the pipeline's observable steps, newest last.
+  const [traceEntries, setTraceEntries] = useState<TraceEntry[]>([])
+  const [traceOpen, setTraceOpen] = useState(false)
+  const traceIdRef = useRef(0)
+  // A tool call waiting for the admin's answer (@fluxbase:confirm-actions).
+  const [pendingConfirmation, setPendingConfirmation] =
+    useState<PendingConfirmation | null>(null)
 
   // Impersonation state
   const [impersonateUserId, setImpersonateUserId] = useState<string | null>(
@@ -323,6 +357,64 @@ export function ChatbotTestDialog({
     []
   )
 
+  const addTrace = useCallback((kind: TraceEntry['kind'], label: string, detail?: string) => {
+    setTraceEntries((prev) => {
+      const next = [...prev, { id: ++traceIdRef.current, time: new Date(), kind, label, detail }]
+      return next.length > 200 ? next.slice(next.length - 200) : next
+    })
+  }, [])
+
+  const handleTraceEvent = useCallback(
+    (event: AIChatEvent) => {
+      switch (event.type) {
+        case 'agent_transition':
+          if (event.agentTransition?.route) {
+            addTrace('plan', `Route: ${event.agentTransition.route.join(', ')}`)
+          } else if (event.agent) {
+            addTrace('agent', event.agent)
+          }
+          break
+        case 'agent_thought':
+          if (event.agentThought?.kind === 'tool_call') {
+            addTrace('tool_call', `${event.agentThought.agent}: ${event.agentThought.tool_name}`)
+          } else if (event.agentThought?.kind === 'tool_result') {
+            addTrace('tool_result', `${event.agentThought.agent}`, event.agentThought.delta)
+          }
+          break
+        case 'query_result':
+          addTrace('query', event.summary || event.query || '', `${event.rowCount ?? 0} rows`)
+          break
+        case 'progress':
+          if (event.step !== 'thinking' && event.step !== 'generating') {
+            addTrace('progress', event.message || event.step || '')
+          }
+          break
+        case 'content_reset':
+          addTrace('reset', 'Partial answer withdrawn; regenerating')
+          break
+        case 'confirmation_required':
+          addTrace('confirmation', `${event.confirmation?.tool_name} needs approval`)
+          break
+        case 'done':
+          addTrace(
+            'done',
+            `${event.usage?.total_tokens ?? 0} tokens`,
+            [
+              event.verify ? `grounding ${event.verify.grounding_ok ? 'ok' : 'FAILED'}${event.verify.repaired ? ' (repaired)' : ''}` : null,
+              event.truncated ? 'truncated' : null,
+            ]
+              .filter(Boolean)
+              .join(', ') || undefined
+          )
+          break
+        case 'error':
+          addTrace('error', event.error || 'error', event.code)
+          break
+      }
+    },
+    [addTrace]
+  )
+
   const handleContentChunk = useCallback((delta: string, _convId: string) => {
     setMessages((prev) => {
       const lastMsg = prev[prev.length - 1]
@@ -346,6 +438,17 @@ export function ChatbotTestDialog({
         },
       ]
     })
+  }, [])
+
+  const handleContentReset = useCallback((_convId: string) => {
+    // The partial answer is withdrawn; the next generation starts clean.
+    setMessages((prev) =>
+      prev.map((msg, idx) =>
+        idx === prev.length - 1 && msg.role === 'assistant' && msg.metadata?.isStreaming
+          ? { ...msg, content: '' }
+          : msg
+      )
+    )
   }, [])
 
   const handleProgress = useCallback(
@@ -407,10 +510,28 @@ export function ChatbotTestDialog({
     []
   )
 
-  const handleDone = useCallback((_usage: unknown, _convId: string) => {
-    setIsThinking(false)
-    setCurrentProgress(null)
-    setIsSending(false)
+  const handleDone = useCallback(
+    (
+      _usage: unknown,
+      _convId: string,
+      extras?: {
+        truncated?: boolean
+        verify?: { language_ok: boolean; grounding_ok: boolean; issues?: string[]; repaired?: boolean }
+      }
+    ) => {
+      setIsThinking(false)
+      setCurrentProgress(null)
+      setIsSending(false)
+
+      if (extras?.truncated) {
+        addSystemMessage('The answer was cut off at the model token limit.', 'info')
+      }
+      if (extras?.verify && (!extras.verify.grounding_ok || !extras.verify.language_ok)) {
+        addSystemMessage(
+          `Verification flagged this answer${extras.verify.repaired ? ' (a corrected version was generated)' : ''}: ${extras.verify.issues?.join('; ') || 'details in the trace'}`,
+          'info'
+        )
+      }
 
     setMessages((prev) =>
       prev.map((msg, idx) =>
@@ -419,7 +540,9 @@ export function ChatbotTestDialog({
           : msg
       )
     )
-  }, [])
+    },
+    [addSystemMessage]
+  )
 
   const handleError = useCallback(
     (
@@ -440,9 +563,27 @@ export function ChatbotTestDialog({
     [addSystemMessage]
   )
 
+  const answerConfirmation = useCallback(
+    (approved: boolean) => {
+      const pending = pendingConfirmation
+      if (!pending || !chatClientRef.current) return
+      setPendingConfirmation(null)
+      try {
+        chatClientRef.current.confirm(pending.request.confirmation_id, approved)
+        addTrace('confirmation', `${pending.request.tool_name} ${approved ? 'approved' : 'declined'}`)
+      } catch {
+        addTrace('error', 'Failed to send the confirmation answer')
+        toast.error('Failed to send the confirmation answer')
+      }
+    },
+    [pendingConfirmation, addTrace]
+  )
+
   useEffect(() => {
     if (!open) return
 
+    setTraceEntries([])
+    setPendingConfirmation(null)
     let mounted = true
 
     const initializeConnection = async () => {
@@ -457,10 +598,13 @@ export function ChatbotTestDialog({
           wsUrl,
           token: token || undefined,
           onContent: handleContentChunk,
+          onContentReset: handleContentReset,
           onProgress: handleProgress,
           onQueryResult: handleQueryResult,
           onDone: handleDone,
           onError: handleError,
+          onEvent: handleTraceEvent,
+          onConfirmationRequired: (request) => setPendingConfirmation({ request }),
           reconnectAttempts: 0,
         })
 
@@ -530,10 +674,12 @@ export function ChatbotTestDialog({
     impersonateUserEmail,
     addSystemMessage,
     handleContentChunk,
+    handleContentReset,
     handleProgress,
     handleQueryResult,
     handleDone,
     handleError,
+    handleTraceEvent,
   ])
 
   const handleSendMessage = useCallback(
@@ -658,6 +804,97 @@ export function ChatbotTestDialog({
 
                 <div ref={messagesEndRef} />
               </div>
+            </div>
+
+            {/* A tool call waiting for the admin's answer, for chatbots with
+                @fluxbase:confirm-actions. */}
+            {pendingConfirmation && (
+              <div className='shrink-0 border-t bg-muted/40 px-6 py-3'>
+                <div className='flex items-start justify-between gap-3'>
+                  <div className='min-w-0'>
+                    <p className='text-sm font-medium'>
+                      Run <code className='text-xs'>{pendingConfirmation.request.tool_name}</code>?
+                    </p>
+                    {pendingConfirmation.request.reason && (
+                      <p className='text-muted-foreground mt-0.5 text-xs'>
+                        {pendingConfirmation.request.reason}
+                      </p>
+                    )}
+                    {pendingConfirmation.request.tool_args && (
+                      <pre className='bg-muted mt-1 max-h-24 overflow-auto rounded p-2 text-xs'>
+                        {JSON.stringify(pendingConfirmation.request.tool_args, null, 2)}
+                      </pre>
+                    )}
+                  </div>
+                  <div className='flex shrink-0 gap-2'>
+                    <Button
+                      size='sm'
+                      variant='outline'
+                      onClick={() => answerConfirmation(false)}
+                    >
+                      Decline
+                    </Button>
+                    <Button size='sm' onClick={() => answerConfirmation(true)}>
+                      Approve
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Per-turn trace: routing, tool calls, verification, per-stage
+                progress — the same events a client would observe. */}
+            <div className='shrink-0 border-t'>
+              <button
+                type='button'
+                className='text-muted-foreground flex w-full items-center gap-2 px-6 py-2 text-xs hover:bg-muted/50'
+                onClick={() => setTraceOpen(!traceOpen)}
+              >
+                <ScrollText className='h-3.5 w-3.5' />
+                Turn trace
+                {traceEntries.length > 0 && (
+                  <span className='text-muted-foreground'>({traceEntries.length})</span>
+                )}
+                {traceOpen ? (
+                  <ChevronUp className='ml-auto h-3.5 w-3.5' />
+                ) : (
+                  <ChevronDown className='ml-auto h-3.5 w-3.5' />
+                )}
+              </button>
+              {traceOpen && (
+                <div className='max-h-48 overflow-y-auto border-t px-6 py-2'>
+                  {traceEntries.length === 0 ? (
+                    <p className='text-muted-foreground py-2 text-xs'>
+                      Send a message to see the pipeline's steps.
+                    </p>
+                  ) : (
+                    <ol className='space-y-1'>
+                      {traceEntries.map((entry) => (
+                        <li key={entry.id} className='flex gap-2 text-xs'>
+                          <span className='text-muted-foreground w-16 shrink-0'>
+                            {formatTimestamp(entry.time)}
+                          </span>
+                          <span
+                            className={cn(
+                              'w-20 shrink-0 font-medium',
+                              entry.kind === 'error' && 'text-destructive',
+                              entry.kind === 'plan' && 'text-primary'
+                            )}
+                          >
+                            {entry.kind.replace('_', ' ')}
+                          </span>
+                          <span className='min-w-0 flex-1 break-words'>
+                            {entry.label}
+                            {entry.detail && (
+                              <span className='text-muted-foreground'> — {entry.detail}</span>
+                            )}
+                          </span>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className='shrink-0 border-t px-6 py-4'>
