@@ -91,7 +91,21 @@ func streamFinalAnswer(state *State, chatbot *Chatbot) bool {
 	}
 	plan, _ := state.Get(SupervisorPlanKey)
 	supervisorPlan, _ := plan.(*SupervisorPlan)
-	return supervisorPlan == nil || !supervisorPlan.IsInvestigative
+	if supervisorPlan == nil {
+		return true
+	}
+	// Investigative turns are verified before the client sees any of them.
+	if supervisorPlan.IsInvestigative {
+		return false
+	}
+	// Multi-agent routes end at the synthesizer, which streams the merged
+	// answer; a specialist streaming its raw output would be followed by a
+	// rewrite of the same answer. The same holds for a single agent whose
+	// output the plan flagged for synthesis.
+	if len(supervisorPlan.Route) > 1 || supervisorPlan.RequiresSynthesis {
+		return false
+	}
+	return true
 }
 
 // AgentEventSender is the interface the chat handler implements so agents

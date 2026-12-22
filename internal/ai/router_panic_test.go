@@ -104,9 +104,11 @@ func TestRouterNode_PanicInOneAgent_OthersStillRun(t *testing.T) {
 	state.Set(SupervisorPlanKey, &SupervisorPlan{Route: []string{"safe1", "panic", "safe2"}})
 
 	err := router.Run(context.Background(), state)
-	require.Error(t, err, "router must report the panic from one agent")
-	// Sibling agents must still have run — partial results matter.
-	assert.Contains(t, log, "safe1", "safe1 must run before the panic")
+	// A panic in one agent of a three-agent route is tolerated now: the two
+	// that ran have real output, and the synthesizer merges what exists.
+	// The route fails only when nothing succeeded.
+	require.NoError(t, err, "a recovered panic in one agent must not sink the route")
+	assert.Contains(t, log, "safe1", "safe1 must run despite the sibling panicking")
 	assert.Contains(t, log, "safe2", "safe2 must run after the panic (recovery doesn't stop siblings)")
 }
 

@@ -3,6 +3,10 @@ package ai
 import (
 	"context"
 	"fmt"
+	"strings"
+	"sync"
+
+	"github.com/rs/zerolog/log"
 )
 
 // SupervisorGraphFactory builds the graph for one turn of a chatbot running
@@ -152,68 +156,87 @@ func (n *routerNode) Run(ctx context.Context, state *State) error {
 		return agentErr
 	}
 
-	// Multi-agent path: run all routed specialists in parallel.
-	// Each writes its output via state.AppendAgentOutput (mutex-safe).
-	type result struct {
-		err error
-	}
-	results := make([]result, len(route))
-
-	type indexedRun struct {
-		i    int
-		node Node
-	}
-	workers := make([]indexedRun, 0, len(route))
-	for i, r := range route {
-		node, ok := n.agents[r]
+	// Multi-agent path: run the routed specialists concurrently. The route
+	// is two or three agents at most, and each writes its output through
+	// state's mutex-guarded accumulators. None of them streams in this
+	// path (see streamFinalAnswer): the synthesizer produces and streams
+	// the final answer, so nothing interleaves on the client.
+	//
+	// Each agent runs with its own deferred recover so a panic in one
+	// specialist (nil deref, unexpected state, provider bug) becomes a
+	// result instead of crashing the server.
+	var wg sync.WaitGroup
+	var errMu sync.Mutex
+	var failures []error
+	succeeded := 0
+	for _, name := range route {
+		node, ok := n.agents[name]
 		if !ok {
-			results[i] = result{err: fmt.Errorf("router: unknown agent %q", r)}
+			errMu.Lock()
+			failures = append(failures, fmt.Errorf("router: unknown agent %q", name))
+			errMu.Unlock()
 			continue
 		}
-		workers = append(workers, indexedRun{i: i, node: node})
-	}
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for _, w := range workers {
-			i, node := w.i, w.node
-			// Bound concurrency: each agent runs sequentially to keep
-			// provider rate limits happy. Parallelism here is a future
-			// optimization; correctness first.
-			// ponytail: serial fan-out for v1 — the supervisor graph's
-			// multi-agent case is rare; the parallel speedup didn't earn
-			// its complexity yet.
-			//
-			// Each iteration gets its own deferred recover so a panic in
-			// one specialist (nil deref, unexpected state, provider bug)
-			// surfaces as a graph error instead of crashing the server.
-			// The caller (chat_handler_message.go) already has a graceful
-			// fallback to the legacy ReAct loop on graph errors, so a
-			// recovered panic becomes "supervisor failed, retrying with
-			// react" rather than "server down".
-			func() {
-				defer func() {
-					if r := recover(); r != nil {
-						results[i] = result{err: fmt.Errorf("agent %q panicked: %v", node.Name(), r)}
-					}
-				}()
-				err := node.Run(ctx, state)
-				results[i] = result{err: err}
+		wg.Add(1)
+		go func(node Node) {
+			defer wg.Done()
+			defer func() {
+				if r := recover(); r != nil {
+					errMu.Lock()
+					failures = append(failures, fmt.Errorf("agent %q panicked: %v", node.Name(), r))
+					errMu.Unlock()
+				}
 			}()
-		}
-	}()
+			if err := node.Run(ctx, state); err != nil {
+				errMu.Lock()
+				failures = append(failures, fmt.Errorf("agent %q failed: %w", node.Name(), err))
+				errMu.Unlock()
+				return
+			}
+			errMu.Lock()
+			succeeded++
+			errMu.Unlock()
+		}(node)
+	}
+	wg.Wait()
 
-	<-done
-
-	// Return the first non-nil error (don't fail the whole turn if one
-	// agent succeeded — synthesizer can still merge partial outputs).
-	for _, r := range results {
-		if r.err != nil {
-			return r.err
+	// A partial failure does not sink the turn: the agents that succeeded
+	// have real output, and the synthesizer merges what exists. Only a
+	// route where nothing succeeded fails the graph into the fallback.
+	if len(failures) > 0 {
+		warn := log.Warn().
+			Strs("route", route).
+			Int("succeeded", succeeded)
+		for _, f := range failures {
+			warn = warn.AnErr("failure", f)
 		}
+		warn.Msg("One or more routed agents failed; continuing with the output of those that succeeded")
+		if n.deps != nil && n.deps.Sender != nil {
+			n.deps.Sender.SendProgress(ctx, n.deps.ConversationID, "agent_failed",
+				fmt.Sprintf("%s could not complete; answering with the other results", humanAgentList(failures)))
+		}
+	}
+	if succeeded == 0 {
+		return failures[0]
 	}
 	return nil
+}
+
+// humanAgentList names the failed agents from their errors, for the client
+// note.
+func humanAgentList(failures []error) string {
+	var names []string
+	for _, f := range failures {
+		msg := f.Error()
+		if idx := strings.Index(msg, " failed:"); idx > 0 {
+			names = append(names, msg[:idx])
+		} else if idx := strings.Index(msg, " panicked:"); idx > 0 {
+			names = append(names, msg[:idx])
+		} else {
+			names = append(names, msg)
+		}
+	}
+	return strings.Join(names, ", ")
 }
 
 // ── Synthesizer gate node ────────────────────────────────────────────────────
