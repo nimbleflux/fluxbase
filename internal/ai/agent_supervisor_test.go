@@ -34,11 +34,14 @@ func TestParseSupervisorPlan_ToleratesStrayProse(t *testing.T) {
 	assert.Equal(t, "English", plan.UserLanguage)
 }
 
-func TestParseSupervisorPlan_RejectsUnknownAgent(t *testing.T) {
-	content := `{"user_language":"English","route":["nonsense"]}`
-	_, err := parseSupervisorPlan(content)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "unknown agent")
+func TestParseSupervisorPlan_DropsUnknownAgent(t *testing.T) {
+	// An unknown agent name no longer fails the plan into the fallback
+	// path; it is dropped, visibly, and the route keeps the real agents.
+	content := `{"user_language":"English","route":["nonsense","sql"]}`
+	plan, err := parseSupervisorPlan(content)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"sql"}, plan.Route)
+	assert.Equal(t, []string{"nonsense"}, plan.Dropped)
 }
 
 func TestParseSupervisorPlan_RejectsMissingJSON(t *testing.T) {

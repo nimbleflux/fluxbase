@@ -441,10 +441,13 @@ func TestParseSupervisorPlan_AcceptsWebAgent(t *testing.T) {
 // TestParseSupervisorPlan_RejectsUnknownAgent_StillEnforced verifies
 // the parser still rejects unknown agent names — adding "web" didn't
 // loosen validation.
-func TestParseSupervisorPlan_RejectsUnknownAgent_StillEnforced(t *testing.T) {
-	_, err := parseSupervisorPlan(`{"user_language":"English","route":["nonsense"]}`)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "unknown agent")
+func TestParseSupervisorPlan_DropsUnknownAgent_KeepsKnown(t *testing.T) {
+	// The parser stays strict about what a route may contain — it just
+	// enforces it by dropping instead of failing the turn.
+	plan, err := parseSupervisorPlan(`{"user_language":"English","route":["nonsense"]}`)
+	require.NoError(t, err)
+	assert.Empty(t, plan.Route)
+	assert.Equal(t, []string{"nonsense"}, plan.Dropped)
 }
 
 // TestWebAgent_ExecuteWebSearch_ParsesArguments is a focused unit test

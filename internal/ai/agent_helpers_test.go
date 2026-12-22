@@ -264,11 +264,12 @@ func TestParseSupervisorPlan(t *testing.T) {
 		assert.Contains(t, err.Error(), "invalid JSON")
 	})
 
-	t.Run("unknown agent in route errors", func(t *testing.T) {
+	t.Run("unknown agent in route is dropped", func(t *testing.T) {
 		t.Parallel()
-		_, err := parseSupervisorPlan(`{"route":["sql","bogus"]}`)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), `unknown agent in route: "bogus"`)
+		plan, err := parseSupervisorPlan(`{"route":["sql","bogus"]}`)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"sql"}, plan.Route)
+		assert.Equal(t, []string{"bogus"}, plan.Dropped)
 	})
 
 	t.Run("all valid agents accepted", func(t *testing.T) {
