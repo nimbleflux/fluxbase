@@ -708,7 +708,12 @@ func (s *Service) RefreshToken(ctx context.Context, req RefreshTokenRequest) (*R
 		return nil, fmt.Errorf("session expired")
 	}
 
-	// Get user to include metadata in new tokens
+	// The new tokens are minted from the user row, not from the claims of the
+	// token being rotated. Email and metadata can change during a session: an
+	// anonymous identity becomes a permanent account, or the user updates
+	// their email. Copying the old claims would keep is_anonymous and the old
+	// email alive for the rest of the session, and the rotated refresh token
+	// would hand them to every later refresh as well.
 	user, err := s.userRepo.GetByID(ctx, claims.UserID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get user: %w", err)
@@ -717,10 +722,10 @@ func (s *Service) RefreshToken(ctx context.Context, req RefreshTokenRequest) (*R
 	// Generate new access token
 	newAccessToken, _, err := s.jwtManager.GenerateAccessToken(
 		claims.UserID,
-		claims.Email,
+		user.Email,
 		user.Role,
-		claims.UserMetadata,
-		claims.AppMetadata,
+		user.UserMetadata,
+		user.AppMetadata,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate access token: %w", err)
@@ -729,11 +734,11 @@ func (s *Service) RefreshToken(ctx context.Context, req RefreshTokenRequest) (*R
 	// Generate new refresh token (rotation)
 	newRefreshToken, _, err := s.jwtManager.GenerateRefreshToken(
 		claims.UserID,
-		claims.Email,
+		user.Email,
 		user.Role,
 		claims.SessionID,
-		claims.UserMetadata,
-		claims.AppMetadata,
+		user.UserMetadata,
+		user.AppMetadata,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate refresh token: %w", err)
