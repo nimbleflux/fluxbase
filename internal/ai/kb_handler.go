@@ -990,7 +990,7 @@ func (h *KnowledgeBaseHandler) GetKnowledgeGraph(c fiber.Ctx) error {
 
 	return c.JSON(fiber.Map{
 		"entities":           orEmpty(entities),
-		"relationships":      allRelationships,
+		"relationships":      orEmpty(allRelationships),
 		"entity_count":       len(entities),
 		"relationship_count": len(allRelationships),
 	})

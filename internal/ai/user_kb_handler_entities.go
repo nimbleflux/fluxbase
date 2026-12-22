@@ -229,7 +229,7 @@ func (h *UserKnowledgeBaseHandler) GetMyKnowledgeGraph(c fiber.Ctx) error {
 	return c.JSON(fiber.Map{
 		"knowledge_base_id":  kbID,
 		"entities":           orEmpty(entities),
-		"relationships":      relationships,
+		"relationships":      orEmpty(relationships),
 		"entity_count":       len(entities),
 		"relationship_count": len(relationships),
 	})

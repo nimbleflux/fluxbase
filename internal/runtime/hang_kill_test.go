@@ -38,6 +38,11 @@ func hungJobRequest() ExecutionRequest {
 // we wrote (the runtime names the temp file after the execution id).
 func denoProcsFor(t *testing.T, reqID uuid.UUID) []byte {
 	t.Helper()
+	if _, err := exec.LookPath("pgrep"); err != nil {
+		// Without pgrep this returns nothing, and "the process is gone" below
+		// would pass without having looked.
+		t.Skipf("pgrep is not installed (%v): cannot look for a leftover deno process", err)
+	}
 	out, _ := exec.Command("pgrep", "-af", "deno").CombinedOutput() // exit 1 = no match, which is success
 	lines := []byte("")
 	for _, line := range strings.Split(string(out), "\n") {

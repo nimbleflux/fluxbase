@@ -265,7 +265,6 @@ type TenantTokenOptions struct {
 	IsInstanceAdmin bool
 }
 
-// GenerateAccessTokenWithTenant generates a new access token with tenant context
 // isAnonymousAppMetadata reports whether the metadata marks the identity as
 // anonymous (set server-side on anonymous sign-in, cleared on conversion).
 func isAnonymousAppMetadata(metadata any) bool {
@@ -277,6 +276,7 @@ func isAnonymousAppMetadata(metadata any) bool {
 	return ok && v
 }
 
+// GenerateAccessTokenWithTenant generates a new access token with tenant context
 func (m *JWTManager) GenerateAccessTokenWithTenant(userID, email, role string, userMetadata, appMetadata any, tenantOpts TenantTokenOptions) (string, *TokenClaims, error) {
 	now := time.Now()
 	sessionID := uuid.New().String()

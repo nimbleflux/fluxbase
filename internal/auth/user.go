@@ -261,7 +261,6 @@ func (r *UserRepository) UnlockUser(ctx context.Context, userID string) error {
 	return r.ResetFailedLoginAttempts(ctx, userID)
 }
 
-// Update updates a user
 // ConvertAnonymousUser upgrades an anonymous identity to a permanent account
 // in one privileged write: new email, app_metadata with the anonymous marker
 // cleared, and the verified flag. The app_metadata UPDATE trigger only allows
@@ -310,6 +309,7 @@ func (r *UserRepository) ConvertAnonymousUser(ctx context.Context, id, email str
 	return user, nil
 }
 
+// Update updates a user
 func (r *UserRepository) Update(ctx context.Context, id string, req UpdateUserRequest) (*User, error) {
 	// Build dynamic update query
 	updates := []string{}
