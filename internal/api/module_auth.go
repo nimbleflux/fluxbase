@@ -71,6 +71,7 @@ func (m *AuthModule) Init(ctx context.Context, registry *ServiceRegistry) error 
 		return fmt.Errorf("failed to create dashboard JWT manager: %w", err)
 	}
 	dashboardAuthService := auth.NewDashboardAuthService(db, dashboardJWTManager, cfg.Auth.TOTPIssuer)
+	dashboardAuthService.SetTokenBlacklistService(authService.TokenBlacklistService())
 
 	systemSettingsService := auth.NewSystemSettingsService(db)
 	systemSettingsService.SetCache(authService.GetSettingsCache())

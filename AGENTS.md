@@ -558,6 +558,7 @@ Git pre-commit hooks automatically run:
 - **Single source of truth**: Zustand store (`admin/src/stores/auth-store.ts`) manages tokens with safe cookie parsing (try/catch with cleanup on malformed cookies)
 - **Retry guard**: Consolidated `refreshAndRetry()` helper handles all auth refresh paths (401, auth-like response body) with deduplication via `failedQueue`
 - **Error helper**: `admin/src/lib/get-error-message.ts` centralizes error extraction from Axios responses
+- **Dashboard logout revokes refresh tokens**: the dashboard refresh flow is stateless (`DashboardAuthService.RefreshToken` consults no session), so `AdminLogout` blacklists the refresh token (cookie or body) and `RefreshToken` refuses blacklisted tokens. The blacklist's `revoked_by` column references `auth.users`, but dashboard tokens are owned by `platform.users` — `TokenBlacklistRepository.Add` retries with a NULL owner on FK violation 23503 (in a fresh transaction; the first failure aborts the tx). Tests: `platform_refresh_test.go`, `admin_logout_revocation_test.go`.
 
 ### Path Safety
 
