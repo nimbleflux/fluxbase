@@ -183,3 +183,108 @@ func TestUpdateSelfUser_RejectsInvalidEmail(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid email")
 }
+
+// Anonymous conversion (Supabase parity: updateUser({ email, password }) on an
+// anonymous session) replaces the synthetic email, clears the anonymous marker
+// from app_metadata, and verifies the account when the instance does not
+// require verification.
+func TestUpdateSelfUser_AnonymousConversion(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping database test in short mode")
+	}
+	if sharedTestDB == nil {
+		t.Skip("shared test database not initialized")
+	}
+	service := newSelfUpdateTestService(t)
+	ctx := context.Background()
+
+	// An anonymous identity as SignInAnonymously creates it: synthetic email,
+	// provider=anonymous, is_anonymous=true in app_metadata.
+	randomSuffix := uuid.New().String()[:8]
+	user, err := service.userRepo.Create(ctx, CreateUserRequest{
+		Email: "anon-" + randomSuffix + "@anonymous.invalid",
+		AppMetadata: map[string]interface{}{
+			"provider":     "anonymous",
+			"providers":    []string{"anonymous"},
+			"is_anonymous": true,
+		},
+	}, "")
+	require.NoError(t, err)
+	require.NotNil(t, user)
+	t.Cleanup(func() { _, _ = sharedTestDB.Exec(ctx, `DELETE FROM auth.users WHERE id = $1::uuid`, user.ID) })
+
+	newEmail := "converted-" + randomSuffix + "@example.com"
+	newPassword := "Converted-Password-1"
+
+	t.Run("email plus password converts the identity", func(t *testing.T) {
+		updated, err := service.UpdateSelfUser(ctx, user.ID, UpdateSelfUserRequest{
+			Email:    &newEmail,
+			Password: &newPassword,
+		})
+		require.NoError(t, err)
+
+		assert.Equal(t, newEmail, updated.Email)
+		assert.True(t, updated.EmailVerified, "verification is not required on this instance")
+		assert.Equal(t, "email", updated.AppMetadata.(map[string]any)["provider"])
+		_, hadMarker := updated.AppMetadata.(map[string]any)["is_anonymous"]
+		assert.False(t, hadMarker, "the anonymous marker must be cleared")
+	})
+
+	t.Run("the new credentials actually work", func(t *testing.T) {
+		_, err := service.SignIn(ctx, SignInRequest{Email: newEmail, Password: newPassword})
+		assert.NoError(t, err, "signing in with the converted identity must succeed")
+	})
+
+	t.Run("an anon identity setting only email stays anonymous", func(t *testing.T) {
+		// Without a password there is no credential upgrade, so the marker
+		// stays: the identity still cannot sign in. Uses its own identity —
+		// the one above is converted by now.
+		second := "anon-" + uuid.New().String()[:8] + "@anonymous.invalid"
+		secondUser, err := service.userRepo.Create(ctx, CreateUserRequest{
+			Email: second,
+			AppMetadata: map[string]interface{}{
+				"provider":     "anonymous",
+				"providers":    []string{"anonymous"},
+				"is_anonymous": true,
+			},
+		}, "")
+		require.NoError(t, err)
+		t.Cleanup(func() { _, _ = sharedTestDB.Exec(ctx, `DELETE FROM auth.users WHERE id = $1::uuid`, secondUser.ID) })
+
+		secondEmail := "half-converted-" + randomSuffix + "@example.com"
+		updated, err := service.UpdateSelfUser(ctx, secondUser.ID, UpdateSelfUserRequest{Email: &secondEmail})
+		require.NoError(t, err)
+		assert.Equal(t, secondEmail, updated.Email)
+		_, hadMarker := updated.AppMetadata.(map[string]any)["is_anonymous"]
+		assert.True(t, hadMarker, "no password, no conversion")
+	})
+
+	t.Run("an explicitly empty password is refused", func(t *testing.T) {
+		empty := ""
+		_, err := service.UpdateSelfUser(ctx, user.ID, UpdateSelfUserRequest{Password: &empty})
+		assert.ErrorContains(t, err, "password must not be empty")
+	})
+}
+
+func TestUpdateSelfUser_PasswordChange(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping database test in short mode")
+	}
+	service := newSelfUpdateTestService(t)
+	ctx := context.Background()
+
+	email := fmt.Sprintf("selfupdate-pw-%s@example.com", uuid.New().String()[:8])
+	user, err := service.CreateUser(ctx, email, "OldPassword123")
+	require.NoError(t, err)
+
+	newPassword := "NewPassword456"
+	updated, err := service.UpdateSelfUser(ctx, user.ID, UpdateSelfUserRequest{Password: &newPassword})
+	require.NoError(t, err)
+	require.NotNil(t, updated)
+
+	_, err = service.SignIn(ctx, SignInRequest{Email: email, Password: "OldPassword123"})
+	assert.Error(t, err, "the old password must stop working")
+
+	_, err = service.SignIn(ctx, SignInRequest{Email: email, Password: newPassword})
+	assert.NoError(t, err, "the new password must sign in")
+}

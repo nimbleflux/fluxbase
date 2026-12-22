@@ -253,12 +253,23 @@ scoped storage before the user signs up. The identity carries a synthetic
 email (`anon-…@anonymous.invalid`, cannot receive mail) and the session's JWT
 carries role `authenticated` plus an `is_anonymous` claim (the claim survives
 refreshes; RLS policies can read it from the JWT's `app_metadata.is_anonymous`).
-Converting to a permanent account means setting a real email and password on
-the identity afterward.
+
+Converting the guest into a permanent account (Supabase parity):
+`updateUser({ email, password })` — the synthetic email is replaced, the
+`is_anonymous` marker is cleared (the claim disappears on the next refresh),
+and the account is verified when the instance does not require email
+verification. Setting only the email keeps the identity anonymous: without a
+password there is no credential upgrade.
 
 ```typescript
 const { data, error } = await client.auth.signInAnonymously({
   data: { guest: true }, // optional user metadata
+});
+
+// Later, upgrade the guest into a real account:
+const { error: convError } = await client.auth.updateUser({
+  email: "guest@example.com",
+  password: "Guest-Passw0rd!",
 });
 ```
 

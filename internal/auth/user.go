@@ -262,6 +262,54 @@ func (r *UserRepository) UnlockUser(ctx context.Context, userID string) error {
 }
 
 // Update updates a user
+// ConvertAnonymousUser upgrades an anonymous identity to a permanent account
+// in one privileged write: new email, app_metadata with the anonymous marker
+// cleared, and the verified flag. The app_metadata UPDATE trigger only allows
+// admins, so this method sets the JWT-claims GUC to an admin role inside its
+// own service-role transaction — the caller is the server itself performing a
+// security-reviewed conversion, not a client request.
+func (r *UserRepository) ConvertAnonymousUser(ctx context.Context, id, email string, appMetadata map[string]any, verified bool) (*User, error) {
+	query := `
+		UPDATE auth.users
+		SET email = $2, app_metadata = $3, email_verified = $4, updated_at = NOW()
+		WHERE id = $1
+		RETURNING id, email, COALESCE(password_hash, ''), email_verified, role, COALESCE(tenant_id::text, ''),
+		       user_metadata, app_metadata,
+		       COALESCE(failed_login_attempts, 0), COALESCE(is_locked, false), locked_until,
+		       created_at, updated_at
+	`
+
+	user := &User{}
+	err := database.WrapWithServiceRole(ctx, r.db, func(tx pgx.Tx) error {
+		if _, setErr := tx.Exec(ctx, "SELECT set_config('request.jwt.claims', $1, true)",
+			`{"role":"admin"}`); setErr != nil {
+			return fmt.Errorf("failed to set claims: %w", setErr)
+		}
+		return tx.QueryRow(ctx, query, id, email, appMetadata, verified).Scan(
+			&user.ID,
+			&user.Email,
+			&user.PasswordHash,
+			&user.EmailVerified,
+			&user.Role,
+			&user.TenantID,
+			&user.UserMetadata,
+			&user.AppMetadata,
+			&user.FailedLoginAttempts,
+			&user.IsLocked,
+			&user.LockedUntil,
+			&user.CreatedAt,
+			&user.UpdatedAt,
+		)
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrUserNotFound
+		}
+		return nil, fmt.Errorf("failed to convert anonymous user: %w", err)
+	}
+	return user, nil
+}
+
 func (r *UserRepository) Update(ctx context.Context, id string, req UpdateUserRequest) (*User, error) {
 	// Build dynamic update query
 	updates := []string{}
