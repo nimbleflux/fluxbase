@@ -133,7 +133,7 @@ func (a *WebAgent) Run(ctx context.Context, state *State) error {
 	// depend on trip/city context established in earlier turns ("plan my Berlin
 	// trip" → "what's on there this weekend?"). 10 messages keeps ~3-5 turns
 	// of context without bloating the prompt.
-	messages = append(messages, tailMessages(state.ConversationHistory(), 10)...)
+	messages = append(messages, historyWindow(state.ConversationHistory())...)
 	messages = append(messages, Message{Role: RoleUser, Content: userMsg})
 
 	tools := []Tool{WebSearchTool, FetchURLTool}

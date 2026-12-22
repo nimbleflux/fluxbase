@@ -62,7 +62,7 @@ func (a *KBAgent) Run(ctx context.Context, state *State) error {
 	}
 
 	messages := SpecialistSystemMessages(chatbot, systemPrompt, dynamicContext)
-	messages = append(messages, tailMessages(state.ConversationHistory(), 4)...)
+	messages = append(messages, historyWindow(state.ConversationHistory())...)
 	messages = append(messages, Message{Role: RoleUser, Content: userMsg})
 
 	model := chatbot.Model
@@ -122,7 +122,7 @@ func (a *ActionAgent) Run(ctx context.Context, state *State) error {
 
 	userMsg := state.UserMessage()
 	messages := SpecialistSystemMessages(chatbot, systemPrompt, dynamicContext)
-	messages = append(messages, tailMessages(state.ConversationHistory(), 4)...)
+	messages = append(messages, historyWindow(state.ConversationHistory())...)
 	messages = append(messages, Message{Role: RoleUser, Content: userMsg})
 
 	// Get available MCP tools, filtered to action-oriented ones
@@ -368,7 +368,7 @@ func (a *ChatAgent) Run(ctx context.Context, state *State) error {
 
 	userMsg := state.UserMessage()
 	messages := SpecialistSystemMessages(chatbot, systemPrompt, dynamicContext)
-	messages = append(messages, tailMessages(state.ConversationHistory(), 4)...)
+	messages = append(messages, historyWindow(state.ConversationHistory())...)
 	messages = append(messages, Message{Role: RoleUser, Content: userMsg})
 
 	model := chatbot.Model

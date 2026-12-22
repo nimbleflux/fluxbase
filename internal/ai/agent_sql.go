@@ -69,7 +69,7 @@ func (a *SQLAgent) Run(ctx context.Context, state *State) error {
 	// Seed with recent conversation history so the agent has context
 	// (last 4 messages keeps tokens bounded).
 	messages := SpecialistSystemMessages(chatbot, systemPrompt, dynamicContext)
-	messages = append(messages, tailMessages(state.ConversationHistory(), 4)...)
+	messages = append(messages, historyWindow(state.ConversationHistory())...)
 	messages = append(messages, Message{Role: RoleUser, Content: userMsg})
 
 	// Internal tool loop. Bounded by MaxToolIterations (default 5).

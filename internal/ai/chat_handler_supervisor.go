@@ -46,12 +46,10 @@ func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContex
 	// Read conversation history from the live chat session. Depth respects
 	// the chatbot's MaxConversationTurns (each turn = 1 user + 1 assistant
 	// message, so multiply by 2). Fallback to 6 when unset.
-	historyDepth := 6
-	if chatbot.MaxConversationTurns > 0 {
-		historyDepth = chatbot.MaxConversationTurns * 2
-	}
 	if state2, ok := chatCtx.Conversations[msg.ConversationID]; ok && len(state2.Messages) > 0 {
-		state.SetConversationHistory(tailMessages(state2.Messages, historyDepth))
+		// Long conversations fold their older turns into a summary; the
+		// recent ones stay verbatim.
+		state.SetConversationHistory(summarizeConversationHistory(ctx, chatbot, provider, state2))
 	}
 
 	// Resolve page profile from chatbot config (if any)
