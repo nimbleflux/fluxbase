@@ -248,6 +248,10 @@ type ServerMessage struct {
 	// MatchedIntentRules surfaces the intent rules that fired for this turn
 	// (Add 5). Empty/omitted when no rules match or no rules are configured.
 	MatchedIntentRules []MatchedIntentRule `json:"matched_intent_rules,omitempty"`
+	// Truncated is true on done events whose answer stopped at the model's
+	// token limit rather than finishing (finish_reason=length). The text is
+	// what the model produced; a client can offer "continue".
+	Truncated bool `json:"truncated,omitempty"`
 	// DailyQuota carries the per-user remaining quota snapshot at turn end
 	// (Ask 2). Omitted when no daily limits are configured for the chatbot.
 	DailyQuota *DailyQuotaSnapshot `json:"daily_quota,omitempty"`

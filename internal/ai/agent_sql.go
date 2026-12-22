@@ -289,18 +289,52 @@ func (a *SQLAgent) executeSQL(ctx context.Context, state *State, tc ToolCall, ch
 		Data:     result.Rows,
 	}
 
-	// Format for LLM consumption: summary + first 5 rows
+	// Format for LLM consumption: summary + as many rows as fit the budget.
 	resultStr := fmt.Sprintf("Query executed successfully. %s\n", result.Summary)
-	if len(result.Rows) > 0 {
-		maxRows := 5
-		if len(result.Rows) < maxRows {
-			maxRows = len(result.Rows)
-		}
-		sampleData, _ := json.Marshal(result.Rows[:maxRows])
-		resultStr += fmt.Sprintf("Sample data (first %d rows): %s", maxRows, string(sampleData))
+	if payload, _, _ := formatRowsForLLM(result.Rows); payload != "" {
+		resultStr += payload
 	}
 
 	return resultStr, queryResult
+}
+
+// maxRowsPayloadChars bounds how much of one query's output the model sees.
+// A fixed five rows made the model guess about anything beyond them (a
+// twelve-row list question was answered from five); a character budget
+// hands over the whole answer for small results and stays bounded for
+// wide ones.
+const maxRowsPayloadChars = 12000
+
+// formatRowsForLLM renders result rows for the model: as many rows as fit
+// in the budget, then a note on what was left out.
+func formatRowsForLLM(rows []map[string]any) (string, int, int) {
+	if len(rows) == 0 {
+		return "", 0, 0
+	}
+	payload := ""
+	shown := 0
+	for _, row := range rows {
+		if shown == 0 {
+			// Even one oversized row is handed over, cut to the budget.
+			data, _ := json.Marshal([]map[string]any{row})
+			if len(data) > maxRowsPayloadChars {
+				data = data[:maxRowsPayloadChars]
+			}
+			payload = fmt.Sprintf("Sample data (1 of %d rows): %s", len(rows), data)
+			shown = 1
+			continue
+		}
+		data, _ := json.Marshal(append([]map[string]any{}, rows[:shown+1]...))
+		if len(data) > maxRowsPayloadChars {
+			break
+		}
+		payload = fmt.Sprintf("Sample data (%d of %d rows): %s", shown+1, len(rows), data)
+		shown++
+	}
+	if shown < len(rows) {
+		payload += fmt.Sprintf("\n(%d of %d rows shown; query again with narrower columns or pagination to see the rest)", shown, len(rows))
+	}
+	return payload, shown, len(rows)
 }
 
 // validateIntent checks a query against the chatbot's intent rules and

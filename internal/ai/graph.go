@@ -165,6 +165,35 @@ func (s *State) MatchedIntentRules() []MatchedIntentRule {
 	return append([]MatchedIntentRule(nil), out...)
 }
 
+// SetFinalStreamed records that the final answer already reached the client
+// as content deltas while it was generated, so the turn does not send it a
+// second time.
+func (s *State) SetFinalStreamed(streamed bool) { s.Set(stateKeyFinalStreamed, streamed) }
+
+// FinalStreamed reports whether the final answer was streamed.
+func (s *State) FinalStreamed() bool {
+	v, ok := s.Get(stateKeyFinalStreamed)
+	if !ok {
+		return false
+	}
+	streamed, _ := v.(bool)
+	return streamed
+}
+
+// SetFinalTruncated records that the model stopped on its token limit rather
+// than finishing its answer (finish_reason=length).
+func (s *State) SetFinalTruncated(truncated bool) { s.Set(stateKeyFinalTruncated, truncated) }
+
+// FinalTruncated reports whether the final answer was cut off.
+func (s *State) FinalTruncated() bool {
+	v, ok := s.Get(stateKeyFinalTruncated)
+	if !ok {
+		return false
+	}
+	truncated, _ := v.(bool)
+	return truncated
+}
+
 // SetFinalResponse stores the response that will be sent to the client.
 // Typically written by the synthesizer (or by a single-agent path that
 // skips synthesis).
@@ -206,6 +235,8 @@ const (
 	stateKeyUsage          = "usage"
 	stateKeySupervisorPlan = "supervisor_plan" // *SupervisorPlan
 	stateKeyMatchedRules   = "matched_rules"   // []MatchedIntentRule
+	stateKeyFinalStreamed  = "final_streamed"  // bool
+	stateKeyFinalTruncated = "final_truncated" // bool
 )
 
 // AgentOutput is one specialist agent's text contribution to the turn.

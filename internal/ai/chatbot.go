@@ -112,6 +112,11 @@ type Chatbot struct {
 	// cache for single-turn questions (parsed from
 	// @fluxbase:response-cache, default false).
 	ResponseCacheEnabled bool `json:"response_cache_enabled,omitempty"`
+	// StreamEnabled lets a specialist stream its final answer to the client
+	// as it is generated, instead of the turn arriving as one block (parsed
+	// from @fluxbase:stream, default true). Investigative turns still wait:
+	// their answer is verified before the client sees it.
+	StreamEnabled bool `json:"stream_enabled,omitempty"`
 	// WebSearchDomains optionally restricts the Web Agent to results from
 	// these domains only. Empty = no restriction.
 	WebSearchDomains []string `json:"web_search_domains,omitempty"`
@@ -211,6 +216,9 @@ type ChatbotConfig struct {
 	// ResponseCache enables the semantic response cache for single-turn
 	// questions (parsed from @fluxbase:response-cache, default false).
 	ResponseCache bool
+	// Stream is the @fluxbase:stream opt-out for the final answer. Default
+	// true; a chatbot that pins false gets whole answers as before.
+	Stream bool
 
 	// Metadata
 	Version int
@@ -240,6 +248,7 @@ func DefaultChatbotConfig() ChatbotConfig {
 		ReasoningMode:          "supervisor", // Default: multi-agent supervisor pipeline. Pin "react" for the legacy ReAct loop.
 		MaxToolIterations:      5,
 		ShowReasoning:          false,
+		Stream:                 true,
 		Version:                1,
 	}
 }
@@ -371,6 +380,9 @@ var (
 
 	// @fluxbase:show-reasoning true
 	showReasoningPattern = regexp.MustCompile(`@fluxbase:show-reasoning\s+(true|false)`)
+
+	// @fluxbase:stream false
+	streamPattern = regexp.MustCompile(`@fluxbase:stream\s+(true|false)`)
 
 	// @fluxbase:supervisor-domain-prompt false
 	// Opt-out from delivering the chatbot's own prompt to the specialist
@@ -726,6 +738,11 @@ func ParseChatbotConfig(code string) ChatbotConfig {
 		config.ShowReasoning = matches[1] == "true"
 	}
 
+	// Parse stream opt-out
+	if matches := streamPattern.FindStringSubmatch(code); len(matches) > 1 {
+		config.Stream = matches[1] == "true"
+	}
+
 	// Parse web-search enable/disable.
 	// Accepted forms: enabled, disabled, true, false. Default is disabled
 	// (annotation absent). This is opt-in per chatbot to avoid surprise
@@ -1026,6 +1043,7 @@ func (c *Chatbot) ApplyConfig(config ChatbotConfig) {
 	c.ReasoningMode = config.ReasoningMode
 	c.MaxToolIterations = config.MaxToolIterations
 	c.ShowReasoning = config.ShowReasoning
+	c.StreamEnabled = config.Stream
 	c.PageProfiles = config.PageProfiles
 	c.SupervisorAgentModels = config.SupervisorAgentModels
 	c.WebSearchEnabled = config.WebSearchEnabled

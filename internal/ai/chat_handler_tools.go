@@ -154,16 +154,11 @@ func (h *ChatHandler) executeSQLTool(ctx context.Context, chatCtx *ChatContext, 
 		Data:     result.Rows,
 	}
 
-	// Format result for AI - include summary and sample data
+	// Format result for AI - include summary and as many rows as fit the
+	// size budget, the same as the supervisor's SQL specialist.
 	resultStr := fmt.Sprintf("Query executed successfully. %s\n", result.Summary)
-	if len(result.Rows) > 0 {
-		// Include first few rows as JSON for context
-		maxRows := 5
-		if len(result.Rows) < maxRows {
-			maxRows = len(result.Rows)
-		}
-		sampleData, _ := json.Marshal(result.Rows[:maxRows])
-		resultStr += fmt.Sprintf("Sample data (first %d rows): %s", maxRows, string(sampleData))
+	if payload, _, _ := formatRowsForLLM(result.Rows); payload != "" {
+		resultStr += payload
 	}
 
 	return resultStr, queryResult

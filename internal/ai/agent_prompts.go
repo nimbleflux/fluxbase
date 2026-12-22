@@ -165,7 +165,11 @@ Query constraints:
 - SELECT queries only (unless the chatbot explicitly allows other operations).
 - Always include LIMIT clauses (max 100 rows per query).
 - Filter by user_id when querying user-specific data (the current user_id is provided separately).
-- You will receive a summary plus the first 5 rows of each result.
+- You will receive a summary plus result rows, as many as fit a size cap
+  (small results arrive complete; very large ones are truncated with a note
+  saying how many rows were shown). If the note says rows were left out,
+  query again with narrower columns or pagination instead of guessing about
+  the missing rows.
 
 Response style:
 - After completing your investigation, write a final answer in plain text (no JSON).

@@ -77,26 +77,11 @@ func (a *KBAgent) Run(ctx context.Context, state *State) error {
 	// final response in one shot.
 	maxTokens, temperature := resolveGenerationParams(chatbot, provider)
 
-	req := &ChatRequest{
-		Messages:    messages,
-		Model:       model,
-		MaxTokens:   maxTokens,
-		Temperature: temperature,
-		Stream:      false,
-	}
-
-	resp, err := provider.Chat(ctx, req)
+	content, truncated, err := generateFinalAnswer(ctx, a.deps, state, "kb", model, maxTokens, temperature, messages)
 	if err != nil {
-		return fmt.Errorf("kb agent: provider call failed: %w", err)
+		return fmt.Errorf("kb agent: %w", err)
 	}
-	if resp == nil || len(resp.Choices) == 0 {
-		return fmt.Errorf("kb agent: empty provider response")
-	}
-	if resp.Usage != nil {
-		state.AddUsage(*resp.Usage)
-	}
-
-	content := resp.Choices[0].Message.Content
+	state.SetFinalTruncated(truncated)
 	state.AppendAgentOutput("kb", content)
 	state.SetFinalResponse(content)
 	return nil
@@ -352,29 +337,101 @@ func (a *ChatAgent) Run(ctx context.Context, state *State) error {
 
 	maxTokens, temperature := resolveGenerationParams(chatbot, provider)
 
+	content, truncated, err := generateFinalAnswer(ctx, a.deps, state, "chat", model, maxTokens, temperature, messages)
+	if err != nil {
+		return fmt.Errorf("chat agent: %w", err)
+	}
+	state.SetFinalTruncated(truncated)
+	state.AppendAgentOutput("chat", content)
+	state.SetFinalResponse(content)
+	return nil
+}
+
+// generateFinalAnswer runs one specialist's answer-producing model call.
+//
+// When the turn's answer may be streamed (@fluxbase:stream, and the turn is
+// not investigative) the call streams and each delta goes to the client as
+// it arrives, which is most of the wait between question and answer. The
+// full text still lands in state for the conversation, the verifier and the
+// response cache. On a stream that fails before its first delta, the call
+// falls back to a non-streaming one; after that, the error goes up and the
+// turn sends content_reset before anything else is generated.
+func generateFinalAnswer(ctx context.Context, deps *AgentDeps, state *State, agentName, model string, maxTokens int, temperature float64, messages []Message) (string, bool, error) {
+	provider := deps.Provider
+	chatbot := deps.Chatbot
 	req := &ChatRequest{
 		Messages:    messages,
 		Model:       model,
 		MaxTokens:   maxTokens,
 		Temperature: temperature,
-		Stream:      false,
 	}
 
-	resp, err := provider.Chat(ctx, req)
+	if !streamFinalAnswer(state, chatbot) {
+		resp, err := provider.Chat(ctx, req)
+		if err != nil {
+			return "", false, err
+		}
+		if resp == nil || len(resp.Choices) == 0 {
+			return "", false, fmt.Errorf("empty provider response")
+		}
+		if resp.Usage != nil {
+			state.AddUsage(*resp.Usage)
+		}
+		choice := resp.Choices[0]
+		return choice.Message.Content, choice.FinishReason == "length", nil
+	}
+
+	var full strings.Builder
+	sent := false
+	truncated := false
+	err := provider.ChatStream(ctx, req, func(event StreamEvent) error {
+		switch event.Type {
+		case "content":
+			full.WriteString(event.Delta)
+			sent = true
+			// Mark delivered on the first delta: from here the client has
+			// answer text, and anything generated after a failure must be
+			// preceded by content_reset.
+			state.SetFinalStreamed(true)
+			if deps.Sender != nil {
+				deps.Sender.SendContent(ctx, deps.ConversationID, event.Delta)
+			}
+		case "done":
+			if event.FinishReason == "length" {
+				truncated = true
+			}
+			if event.Usage != nil {
+				state.AddUsage(*event.Usage)
+			}
+		}
+		return nil
+	})
+	if err != nil && !sent {
+		// Nothing reached the client: try a whole-answer call.
+		resp, chatErr := provider.Chat(ctx, req)
+		if chatErr != nil {
+			return "", false, err
+		}
+		if resp == nil || len(resp.Choices) == 0 {
+			return "", false, err
+		}
+		if resp.Usage != nil {
+			state.AddUsage(*resp.Usage)
+		}
+		choice := resp.Choices[0]
+		if deps.Sender != nil {
+			deps.Sender.SendContent(ctx, deps.ConversationID, choice.Message.Content)
+		}
+		// The client has the answer now, as one delta.
+		state.SetFinalStreamed(true)
+		return choice.Message.Content, choice.FinishReason == "length", nil
+	}
 	if err != nil {
-		return fmt.Errorf("chat agent: provider call failed: %w", err)
-	}
-	if resp == nil || len(resp.Choices) == 0 {
-		return fmt.Errorf("chat agent: empty provider response")
-	}
-	if resp.Usage != nil {
-		state.AddUsage(*resp.Usage)
+		return "", false, err
 	}
 
-	content := resp.Choices[0].Message.Content
-	state.AppendAgentOutput("chat", content)
-	state.SetFinalResponse(content)
-	return nil
+	state.SetFinalStreamed(true)
+	return full.String(), truncated, nil
 }
 
 // parseJSONArgs unmarshals argsJSON into out. Returns error on failure.

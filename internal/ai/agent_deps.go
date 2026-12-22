@@ -80,6 +80,20 @@ type AgentDeps struct {
 	// Agents should respect ctx.Done() — that's the primary signal.
 }
 
+// streamFinalAnswer decides whether the answer the client will wait for is
+// generated as a stream. It is the chatbot's @fluxbase:stream opt-out, and
+// investigative turns never stream: their answer is verified before the
+// client sees any of it, and a verifier cannot act on text that was already
+// delivered.
+func streamFinalAnswer(state *State, chatbot *Chatbot) bool {
+	if chatbot == nil || !chatbot.StreamEnabled {
+		return false
+	}
+	plan, _ := state.Get(SupervisorPlanKey)
+	supervisorPlan, _ := plan.(*SupervisorPlan)
+	return supervisorPlan == nil || !supervisorPlan.IsInvestigative
+}
+
 // AgentEventSender is the interface the chat handler implements so agents
 // can emit progress, content, and transition events to the WebSocket
 // client without depending on the concrete ChatHandler type.

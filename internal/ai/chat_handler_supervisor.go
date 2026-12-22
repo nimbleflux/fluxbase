@@ -86,24 +86,34 @@ func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContex
 
 	graph := NewSupervisorGraph(deps)
 	if err := graph.Run(ctx, state); err != nil {
+		if state.FinalStreamed() {
+			// Part of an answer is on the client already, and what follows
+			// (a fallback loop, another attempt) would stream a different
+			// one underneath it.
+			h.send(chatCtx, ServerMessage{
+				Type:           "content_reset",
+				ConversationID: msg.ConversationID,
+			})
+		}
 		return true, fmt.Errorf("supervisor graph failed: %w", err)
 	}
 
-	// Stream the final response to the client. The supervisor path doesn't
-	// stream token-by-token (each node uses non-streaming calls for
-	// simplicity). If token-streaming is needed in the future, the
-	// synthesizer / single-agent path would switch to ChatStream.
 	finalResponse := state.FinalResponse()
-	if finalResponse == "" {
+	if finalResponse == "" && !state.FinalStreamed() {
 		finalResponse = "I wasn't able to generate a response. Please try again."
 	}
 
-	// Send content to client as one chunk (no streaming).
-	h.send(chatCtx, ServerMessage{
-		Type:           "content",
-		ConversationID: msg.ConversationID,
-		Delta:          finalResponse,
-	})
+	// When the answer was streamed while it was generated (the chatbot has
+	// not opted out of @fluxbase:stream, and the turn was not
+	// investigative), the client already has every word of it. Otherwise it
+	// arrives here as one block, as before.
+	if !state.FinalStreamed() {
+		h.send(chatCtx, ServerMessage{
+			Type:           "content",
+			ConversationID: msg.ConversationID,
+			Delta:          finalResponse,
+		})
+	}
 
 	// Save assistant message with query results + supervisor turn metadata.
 	// Metadata captures per-agent outputs and the supervisor plan so later
@@ -119,7 +129,7 @@ func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContex
 	_ = h.conversations.AddMessage(ctx, msg.ConversationID, assistantMsg, totalUsage.PromptTokens, totalUsage.CompletionTokens)
 
 	// Response cache store: a first-turn answer that no tool grounded, as on
-	// the legacy loop. A turn that ran SQL, an action or a web search
+	// the legacy loop. A streamed answer is stored whole. A turn that ran SQL, an action or a web search
 	// depends on data fetched at answer time, which the cache key does not
 	// capture.
 	if h.responseCacheEligible(chatbot, isFirstTurn) && supervisorTurnToolFree(state) {
@@ -155,6 +165,7 @@ func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContex
 		DailyQuota:         dailyQuota,
 		PageContext:        msg.PageContext,
 		MatchedIntentRules: state.MatchedIntentRules(),
+		Truncated:          state.FinalTruncated(),
 	})
 
 	// Record metrics

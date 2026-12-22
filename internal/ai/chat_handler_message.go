@@ -279,6 +279,9 @@ func (h *ChatHandler) handleMessage(ctx context.Context, chatCtx *ChatContext, m
 	// finalAnswer captures the plain-text answer of a no-tool turn for the
 	// response cache.
 	var finalAnswer string
+	// finalTruncated records that the answer stopped at the model's token
+	// limit rather than finishing.
+	var finalTruncated bool
 
 	// Track whether think tool has been called (for enforcing ReAct pattern)
 	hasUsedThink := false
@@ -423,6 +426,9 @@ func (h *ChatHandler) handleMessage(ctx context.Context, chatCtx *ChatContext, m
 					totalUsage.CompletionTokens += event.Usage.CompletionTokens
 					totalUsage.TotalTokens += event.Usage.TotalTokens
 					totalUsage.CachedTokens += event.Usage.CachedTokens
+				}
+				if event.FinishReason == "length" {
+					finalTruncated = true
 				}
 			}
 			return nil
@@ -616,6 +622,7 @@ func (h *ChatHandler) handleMessage(ctx context.Context, chatCtx *ChatContext, m
 		Usage:              &totalUsage,
 		MatchedIntentRules: matchedIntentRules,
 		DailyQuota:         dailyQuota,
+		Truncated:          finalTruncated,
 	})
 
 	// Record metrics

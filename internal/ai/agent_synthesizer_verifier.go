@@ -74,26 +74,13 @@ func (a *SynthesizerAgent) Run(ctx context.Context, state *State) error {
 	}
 
 	maxTokens, temperature := resolveGenerationParams(chatbot, provider)
-	req := &ChatRequest{
-		Messages:    messages,
-		Model:       model,
-		MaxTokens:   maxTokens,
-		Temperature: temperature,
-		Stream:      false,
-	}
 
-	resp, err := provider.Chat(ctx, req)
+	content, truncated, err := generateFinalAnswer(ctx, a.deps, state, "synthesizer", model, maxTokens, temperature, messages)
 	if err != nil {
-		return fmt.Errorf("synthesizer: provider call failed: %w", err)
+		return fmt.Errorf("synthesizer: %w", err)
 	}
-	if resp == nil || len(resp.Choices) == 0 {
-		return fmt.Errorf("synthesizer: empty provider response")
-	}
-	if resp.Usage != nil {
-		state.AddUsage(*resp.Usage)
-	}
-
-	state.SetFinalResponse(resp.Choices[0].Message.Content)
+	state.SetFinalTruncated(truncated)
+	state.SetFinalResponse(content)
 	return nil
 }
 
