@@ -34,8 +34,15 @@ type ChatHandler struct {
 	metrics         *observability.Metrics
 	config          *config.AIConfig
 	providers       map[string]Provider
-	providersMu     sync.RWMutex
-	limiter         *ChatbotLimiter
+	// defaultProviderID is the cache key of the provider that was resolved
+	// as the instance default. It is empty until the default is first
+	// resolved, and InvalidateProvider clears it on every call: any provider
+	// mutation may have changed which provider is the default, and the next
+	// default lookup then re-reads storage (one cheap query) instead of
+	// serving the previous default until the process restarts.
+	defaultProviderID string
+	providersMu       sync.RWMutex
+	limiter           *ChatbotLimiter
 	// embeddingService is retained for the response cache question
 	// embeddings; may be nil when vector search is not configured.
 	embeddingService *EmbeddingService
@@ -138,12 +145,18 @@ func (h *ChatHandler) SetMCPResources(resources MCPResourceReader) {
 // from the database. Called by the admin Handler when a provider is mutated
 // (config update, deletion, default change). Without this, rotated API keys
 // and changed models never take effect for the chat path.
+//
+// It also forgets which cached provider was the default. Setting a new
+// default only invalidates that provider's own entry, so the previous default
+// would otherwise stay cached and keep serving every chatbot without a
+// provider of its own.
 func (h *ChatHandler) InvalidateProvider(providerID string) {
 	if providerID == "" {
 		return
 	}
 	h.providersMu.Lock()
 	delete(h.providers, providerID)
+	h.defaultProviderID = ""
 	h.providersMu.Unlock()
 }
 
@@ -615,104 +628,6 @@ func (h *ChatHandler) sendProgress(chatCtx *ChatContext, conversationID, step, m
 		Step:           step,
 		Message:        message,
 	})
-}
-
-func (h *ChatHandler) getProvider(ctx context.Context, chatbot *Chatbot) (Provider, error) {
-	// Check if chatbot has a specific provider configured
-	if chatbot != nil && chatbot.ProviderID != nil && *chatbot.ProviderID != "" {
-		providerID := *chatbot.ProviderID
-
-		// Check cache first
-		h.providersMu.RLock()
-		if provider, ok := h.providers[providerID]; ok {
-			h.providersMu.RUnlock()
-			return provider, nil
-		}
-		h.providersMu.RUnlock()
-
-		// Load chatbot-specific provider from database
-		providerRecord, err := h.storage.GetProvider(ctx, providerID)
-		switch {
-		case err != nil:
-			log.Warn().
-				Err(err).
-				Str("chatbot", chatbot.Name).
-				Str("provider_id", providerID).
-				Msg("Failed to get chatbot's configured provider, falling back to default")
-		case providerRecord == nil:
-			log.Warn().
-				Str("chatbot", chatbot.Name).
-				Str("provider_id", providerID).
-				Msg("Chatbot's configured provider not found, falling back to default")
-		case !providerRecord.Enabled:
-			log.Warn().
-				Str("chatbot", chatbot.Name).
-				Str("provider_id", providerID).
-				Str("provider_name", providerRecord.Name).
-				Msg("Chatbot's configured provider is disabled, falling back to default")
-		default:
-			// Create and cache the chatbot-specific provider
-			return h.createAndCacheProvider(providerRecord)
-		}
-		// Fall through to default provider logic if chatbot's provider is unavailable
-	}
-
-	// Check if we have any cached providers (use as default)
-	h.providersMu.RLock()
-	if len(h.providers) > 0 {
-		for _, p := range h.providers {
-			h.providersMu.RUnlock()
-			return p, nil
-		}
-	}
-	h.providersMu.RUnlock()
-
-	// Load default provider from database
-	providerRecord, err := h.storage.GetDefaultProvider(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	if providerRecord == nil {
-		// Fallback: if there's only one enabled provider, use it
-		allProviders, listErr := h.storage.ListProviders(ctx, true)
-		if listErr == nil && len(allProviders) == 1 {
-			providerRecord = allProviders[0]
-			log.Info().Str("provider", providerRecord.Name).Msg("Using only available provider as default")
-		} else {
-			return nil, fmt.Errorf("no default AI provider configured")
-		}
-	}
-
-	return h.createAndCacheProvider(providerRecord)
-}
-
-// createAndCacheProvider creates a provider from a record and caches it
-func (h *ChatHandler) createAndCacheProvider(providerRecord *ProviderRecord) (Provider, error) {
-	providerConfig := ProviderConfig{
-		Name:        providerRecord.Name,
-		DisplayName: providerRecord.DisplayName,
-		Type:        ProviderType(providerRecord.ProviderType),
-		Config:      providerRecord.Config,
-	}
-
-	if providerRecord.Config != nil {
-		if model, ok := providerRecord.Config["model"]; ok {
-			providerConfig.Model = model
-		}
-	}
-
-	provider, err := NewProvider(providerConfig)
-	if err != nil {
-		return nil, err
-	}
-
-	// Cache provider by ID
-	h.providersMu.Lock()
-	h.providers[providerRecord.ID] = provider
-	h.providersMu.Unlock()
-
-	return provider, nil
 }
 
 // Helper functions
