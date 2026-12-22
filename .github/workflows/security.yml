@@ -15,6 +15,7 @@ permissions:
 jobs:
   trivy-scan:
     name: Trivy Vulnerability Scanner
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -51,6 +52,7 @@ jobs:
 
   govulncheck-scan:
     name: Go Vulnerability Check
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -134,6 +136,7 @@ jobs:
 
   codeql:
     name: CodeQL Analysis (Go)
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -167,6 +170,7 @@ jobs:
 
   gitleaks:
     name: Secret Scanning (gitleaks)
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:
       contents: read

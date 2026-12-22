@@ -144,6 +144,7 @@ permissions:
 jobs:
   get-version:
     name: Get Version
+    timeout-minutes: 5
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.get_version.outputs.version }}
@@ -281,6 +282,7 @@ jobs:
   pre-release-checks:
     name: Pre-release Validation
     needs: get-version
+    timeout-minutes: 5
     runs-on: ubuntu-latest
     # Always runs on dispatch: this is where skip_validation abuse is rejected.
     # Stable releases can NEVER skip validation; RCs may.
@@ -404,6 +406,7 @@ jobs:
   generate-changelog:
     name: Generate Changelog
     needs: get-version
+    timeout-minutes: 5
     runs-on: ubuntu-latest
     # Release notes are generated deterministically from the conventional
     # commit history with git-cliff (config: cliff.toml). The optional AI
@@ -586,6 +589,7 @@ jobs:
   create-release:
     name: Create GitHub Release
     needs: [get-version, pre-release-checks, generate-changelog]
+    timeout-minutes: 5
     runs-on: ubuntu-latest
     # Creates and pushes the release tag + GitHub release
     permissions:
@@ -705,6 +709,7 @@ jobs:
     # latest tag, and it must never see the bump commit while the matching
     # tag is still in flight.
     needs: [get-version, generate-changelog, create-release]
+    timeout-minutes: 5
     runs-on: ubuntu-latest
     # Commits and pushes version bumps to the source branch
     permissions:
@@ -808,6 +813,7 @@ jobs:
             goarch: arm64
             runner: ubuntu-24.04-arm
 
+    timeout-minutes: 30
     runs-on: ${{ matrix.runner }}
     env:
       VERSION: ${{ needs.get-version.outputs.version }}
@@ -964,6 +970,7 @@ jobs:
             goarch: amd64
             runner: ubuntu-latest
 
+    timeout-minutes: 30
     runs-on: ${{ matrix.runner }}
     env:
       VERSION: ${{ needs.get-version.outputs.version }}
@@ -1056,6 +1063,7 @@ jobs:
             runner: ubuntu-latest
           - arch: arm64
             runner: ubuntu-24.04-arm
+    timeout-minutes: 40
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1130,6 +1138,7 @@ jobs:
       contents: read
       packages: write
       id-token: write
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
       - name: Log in to GitHub Container Registry
@@ -1195,6 +1204,7 @@ jobs:
   publish-docs-image:
     name: Build and Push Documentation Image
     needs: [get-version, pre-release-checks]
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     if: inputs.publish_docs
     # packages: write → GHCR push; id-token: write → cosign keyless signing
@@ -1284,6 +1294,7 @@ jobs:
   publish-npm-sdk:
     name: Publish TypeScript SDK to NPM
     needs: [get-version, pre-release-checks]
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     if: inputs.publish_npm_sdk
     # Trusted publishing (npm OIDC): the job's OIDC token is exchanged for a
@@ -1350,6 +1361,7 @@ jobs:
   publish-npm-sdk-react:
     name: Publish React SDK to NPM
     needs: [get-version, pre-release-checks]
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     if: inputs.publish_npm_sdk
     # Trusted publishing (npm OIDC): the job's OIDC token is exchanged for a
@@ -1425,6 +1437,7 @@ jobs:
   publish-npm-sdk-svelte:
     name: Publish Svelte SDK to NPM
     needs: [get-version, pre-release-checks]
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     if: inputs.publish_npm_sdk
     # Trusted publishing (npm OIDC): the job's OIDC token is exchanged for a
@@ -1500,6 +1513,7 @@ jobs:
   publish-npm-sdk-next:
     name: Publish Next.js SDK to NPM
     needs: [get-version, pre-release-checks]
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     if: inputs.publish_npm_sdk
     # Trusted publishing (npm OIDC): the job's OIDC token is exchanged for a
@@ -1575,6 +1589,7 @@ jobs:
   publish-npm-sdk-vue:
     name: Publish Vue SDK to NPM
     needs: [get-version, pre-release-checks]
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     if: inputs.publish_npm_sdk
     # Trusted publishing (npm OIDC): the job's OIDC token is exchanged for a
@@ -1650,6 +1665,7 @@ jobs:
   publish-kotlin-sdk:
     name: Publish Kotlin SDK to GitHub Packages
     needs: [get-version, pre-release-checks]
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     if: inputs.publish_kotlin_sdk
     permissions:
@@ -1707,6 +1723,7 @@ jobs:
   publish-go-module:
     name: Publish Go Module
     needs: [get-version, pre-release-checks]
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     if: inputs.publish_go_module && !inputs.dry_run
     steps:
@@ -1737,6 +1754,7 @@ jobs:
         publish-postgres-manifests,
         update-postgres-version,
       ]
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     # packages: write → OCI chart push to GHCR; contents: write → gh-pages index commit
     permissions:
@@ -1857,6 +1875,7 @@ jobs:
 
   get-postgres-versions:
     name: Get Postgres Versions
+    timeout-minutes: 5
     runs-on: ubuntu-latest
     if: inputs.publish_postgres && !inputs.dry_run
     outputs:
@@ -1875,6 +1894,7 @@ jobs:
     name: Build Postgres Image (AMD64)
     needs: [get-version, get-postgres-versions, pre-release-checks]
     if: inputs.publish_postgres && !inputs.dry_run
+    timeout-minutes: 40
     runs-on: ubuntu-latest
     # packages: write → GHCR push; id-token: write → cosign keyless signing
     permissions:
@@ -1926,6 +1946,7 @@ jobs:
     name: Build Postgres Image (ARM64)
     needs: [get-version, get-postgres-versions, pre-release-checks]
     if: inputs.publish_postgres && !inputs.dry_run
+    timeout-minutes: 40
     runs-on: ubuntu-26.04-arm
     # packages: write → GHCR push; id-token: write → cosign keyless signing
     permissions:
@@ -1983,6 +2004,7 @@ jobs:
         publish-postgres-arm64,
       ]
     if: inputs.publish_postgres && !inputs.dry_run
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -2036,6 +2058,7 @@ jobs:
   update-postgres-version:
     name: Update Postgres version in Helm values
     needs: [get-postgres-versions, publish-postgres-manifests]
+    timeout-minutes: 5
     runs-on: ubuntu-latest
     if: inputs.publish_postgres && !inputs.dry_run
     # Commits and pushes the values.yaml bump
@@ -2096,6 +2119,7 @@ jobs:
         publish-npm-sdk-next,
         publish-npm-sdk-vue,
       ]
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     # Edits the release body with smoke-test results (contents: write) and
     # opens a release-blocker issue when the smoke tests fail (issues: write)

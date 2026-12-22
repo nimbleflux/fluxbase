@@ -68,6 +68,7 @@ jobs:
       needs.changes.outputs.source == 'true' ||
       needs.changes.outputs.config == 'true' ||
       needs.changes.outputs.ci-config == 'true'
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -90,6 +91,7 @@ jobs:
       needs.changes.outputs.source == 'true' ||
       needs.changes.outputs.config == 'true' ||
       needs.changes.outputs.ci-config == 'true'
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -122,6 +124,7 @@ jobs:
       github.event_name == 'push' ||
       github.event_name == 'workflow_dispatch' ||
       needs.changes.outputs.any == 'true'
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
