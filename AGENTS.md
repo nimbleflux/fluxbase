@@ -702,6 +702,10 @@ make test-full        # All tests including E2E (10min)
 make test-coverage-check  # Check coverage thresholds without running tests
 ```
 
+### Golden Files
+
+- `internal/api/testdata/supabase_types/database.types.ts` is the output of the Supabase-shaped type generator (`fluxbase gen types typescript`). `schema_export_supabase_golden_test.go` fails when the renderer's output differs and compiles it with `tsc` against the constraints copied from supabase-js (`generic_types.ts`, `consumer.ts`; skipped where no TypeScript is installed — `bun install` provides one). After an intended change run `UPDATE_GOLDEN=1 go test ./internal/api/ -run TestRenderSupabaseDatabase_MatchesGoldenFile`, then re-run without the variable.
+
 ### Coverage Enforcement
 
 Coverage thresholds are enforced in CI via [go-test-coverage](https://github.com/vladopajic/go-test-coverage). Pull requests must meet minimum thresholds for affected files. The tool automatically excludes files that shouldn't be counted (pure type definitions, infrastructure code, etc.).

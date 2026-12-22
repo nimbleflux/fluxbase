@@ -607,6 +607,41 @@ fluxbase types generate --format full --output types.ts
 - `--output`, `-o` - Output file path (default: stdout)
 - `--format` - Output format: `types` (interfaces only) or `full` (with helpers)
 
+### `fluxbase gen types typescript`
+
+Generate the Supabase-shaped `Database` interface from the live schema. The
+command is named after `supabase gen types typescript`, so a script that calls
+that one works here unchanged, and the output passes
+`createClient<Database>()` from `@supabase/supabase-js`: per-table
+`Row`/`Insert`/`Update`/`Relationships`, views (`Row`), enums, and a `Json`
+alias.
+
+```bash
+# Types for the public schema, to stdout
+fluxbase gen types typescript
+
+# Several schemas, written next to your code
+fluxbase gen types typescript --schema public --schema wayli --output lib/database.types.ts
+
+# Tables and enums only, no views
+fluxbase gen types typescript --views=false --output lib/database.types.ts
+```
+
+**Flags:**
+
+- `--schema` - Schema to include (default: `public`; repeat for more than one)
+- `--views` - Include view types (default: true)
+- `--output` - Output file path (default: stdout). On this command `--output`
+  names a file; the root's `-o` still selects the output format.
+
+RPC functions and composite types are not generated yet; both blocks are
+emitted empty, which is what supabase-js requires of a `Database`.
+
+The server reads the schema through its cache, so refresh the cache after DDL
+before generating (`POST /api/v1/admin/schema/refresh`). The route takes a
+dashboard token: sign in with `fluxbase auth login` as an instance admin. A
+service key is not accepted there.
+
 ### `fluxbase types list`
 
 List all available database schemas that can be used for type generation.
