@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/nimbleflux/fluxbase/internal/ai/integrations"
 )
 
 func TestParseSupervisorPlan_ValidJSON(t *testing.T) {
@@ -174,10 +176,15 @@ func TestSupervisorAgent_PageProfileDropsDisallowedAgents_AndKeepsTheRest(t *tes
 	provider.QueueResponse(newSimpleResponse(`{"user_language":"English","route":["web","action"],"requires_synthesis":true,"is_investigative":false,"min_tool_calls":0}`))
 
 	deps := &AgentDeps{
-		Chatbot:     &Chatbot{Name: "test", Model: "gpt-4", WebSearchEnabled: true},
-		Provider:    provider,
-		PageProfile: &PageProfile{Page: "no-web", Agents: []string{"sql", "action"}},
+		Chatbot:      &Chatbot{Name: "test", Model: "gpt-4", WebSearchEnabled: true},
+		Provider:     provider,
+		PageProfile:  &PageProfile{Page: "no-web", Agents: []string{"sql", "action"}},
+		RAGService:   &RAGService{},
+		MCPExecutor:  &MCPToolExecutor{},
+		Integrations: integrations.NewStorage(nil, nil, nil),
 	}
+	deps.Chatbot.KnowledgeBases = []string{"kb-1"}
+	deps.Chatbot.MCPTools = []string{"invoke_rpc"}
 	state := NewState()
 	state.SetUserMessage("what's on this weekend? add it to my plan")
 	state.SetPageProfile(deps.PageProfile)
@@ -199,10 +206,15 @@ func TestSupervisorAgent_FallbackGoesToFirstListedAgent(t *testing.T) {
 	provider.QueueResponse(newSimpleResponse(`{"user_language":"English","route":["web"],"is_investigative":true,"min_tool_calls":1}`))
 
 	deps := &AgentDeps{
-		Chatbot:     &Chatbot{Name: "test", Model: "gpt-4", WebSearchEnabled: true},
-		Provider:    provider,
-		PageProfile: &PageProfile{Page: "no-web", Agents: []string{"action", "chat"}},
+		Chatbot:      &Chatbot{Name: "test", Model: "gpt-4", WebSearchEnabled: true},
+		Provider:     provider,
+		PageProfile:  &PageProfile{Page: "no-web", Agents: []string{"action", "chat"}},
+		RAGService:   &RAGService{},
+		MCPExecutor:  &MCPToolExecutor{},
+		Integrations: integrations.NewStorage(nil, nil, nil),
 	}
+	deps.Chatbot.KnowledgeBases = []string{"kb-1"}
+	deps.Chatbot.MCPTools = []string{"invoke_rpc"}
 	state := NewState()
 	state.SetUserMessage("plan something for this weekend")
 	state.SetPageProfile(deps.PageProfile)

@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nimbleflux/fluxbase/internal/ai/eval"
+	"github.com/nimbleflux/fluxbase/internal/ai/integrations"
 )
 
 // evalCorpora are the bundled routing corpora. The first lets every page use
@@ -69,7 +70,18 @@ func runEvalCase(ctx context.Context, chatbot *Chatbot, provider Provider, c eva
 		state.SetPageProfile(profile)
 	}
 
-	deps := &AgentDeps{Chatbot: chatbot, Provider: provider}
+	// The corpora measure page-profile filtering, so the deployment is
+	// fully wired here: every specialist is available, and the capability
+	// substitution stays out of the way.
+	chatbot.KnowledgeBases = []string{"eval-kb"}
+	chatbot.MCPTools = []string{"invoke_rpc"}
+	deps := &AgentDeps{
+		Chatbot:      chatbot,
+		Provider:     provider,
+		RAGService:   &RAGService{},
+		MCPExecutor:  &MCPToolExecutor{},
+		Integrations: integrations.NewStorage(nil, nil, nil),
+	}
 	if err := NewSupervisorAgent(deps).Run(ctx, state); err != nil {
 		return nil, err
 	}

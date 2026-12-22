@@ -266,6 +266,26 @@ func (a *ActionAgent) buildToolList(chatbot *Chatbot) []Tool {
 	return out
 }
 
+// hasActionTools reports whether the chatbot's MCP tool list contains
+// anything the action agent could execute. Without this, the supervisor
+// advertised "action" to chatbots whose MCP tools are read-only, and routed
+// mutations to an agent with no tools.
+func hasActionTools(chatbot *Chatbot) bool {
+	if !chatbot.HasMCPTools() {
+		return false
+	}
+	mcpDefs := chatbot.MCPTools
+	for _, name := range mcpDefs {
+		if isCustomToolName(name) {
+			return true
+		}
+		if info, ok := MCPToolInfoMap[name]; ok && info.Category == MCPToolCategoryExecution {
+			return true
+		}
+	}
+	return false
+}
+
 // isCustomToolName reports whether a tool name refers to a user-defined custom
 // tool (prefix "custom:" per internal/mcp/custom/handler.go's Name()).
 func isCustomToolName(name string) bool {

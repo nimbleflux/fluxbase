@@ -94,7 +94,8 @@ func (a *SupervisorAgent) Run(ctx context.Context, state *State) error {
 	// supervisor saw only the bare message, so a follow-up like "and in
 	// Berlin?" routed without its antecedent and the specialists started
 	// from scratch too.
-	systemPrompt := BuildSupervisorPrompt(chatbot)
+	caps := capabilitySet(chatbot, a.deps)
+	systemPrompt := BuildSupervisorPrompt(chatbot, caps)
 	dynamicContext := buildSupervisorDynamicContext(chatbot, state.PageProfile())
 
 	messages := []Message{
@@ -158,6 +159,51 @@ func (a *SupervisorAgent) Run(ctx context.Context, state *State) error {
 				Msg("Supervisor route restricted by page profile; review the profile's agents list")
 		}
 	}
+
+	// Drop agents this chatbot cannot run (no KBs, no action tools, no web
+	// storage). The prompt already lists only what exists, but a model that
+	// names one anyway gets it substituted here instead of running an agent
+	// that can only say it has nothing. The page whitelist ran first, so its
+	// fallback agent survives this unless it is unavailable too.
+	keptRoute := make([]string, 0, len(plan.Route))
+	for _, r := range plan.Route {
+		available := r == "chat" || (r == "sql" && caps.SQL) || (r == "kb" && caps.KB) ||
+			(r == "action" && caps.Action) || (r == "web" && caps.Web)
+		if available {
+			keptRoute = append(keptRoute, r)
+			continue
+		}
+		plan.Dropped = append(plan.Dropped, r)
+	}
+	if len(keptRoute) == 0 && len(plan.Dropped) > 0 {
+		fallback := "chat"
+		if profile := state.PageProfile(); profile != nil {
+			fallback = profile.FallbackAgent()
+		}
+		// The fallback agent has to be available too; a page whose primary
+		// specialist is not wired here ends at chat.
+		if fallback != "chat" {
+			fbAvailable := (fallback == "sql" && caps.SQL) || (fallback == "kb" && caps.KB) ||
+				(fallback == "action" && caps.Action) || (fallback == "web" && caps.Web)
+			if !fbAvailable {
+				plan.Dropped = append(plan.Dropped, fallback)
+				fallback = "chat"
+			} else {
+				keptRoute = []string{fallback}
+			}
+		}
+		if fallback == "chat" {
+			keptRoute = []string{"chat"}
+			plan.IsInvestigative = false
+			plan.MinToolCalls = 0
+		}
+		log.Warn().
+			Str("chatbot", chatbot.Name).
+			Strs("dropped", plan.Dropped).
+			Strs("route", keptRoute).
+			Msg("Supervisor routed to agents this chatbot cannot run; falling back")
+	}
+	plan.Route = keptRoute
 
 	// Empty route is treated as a chat fallback.
 	if len(plan.Route) == 0 {

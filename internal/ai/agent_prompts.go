@@ -17,23 +17,21 @@ import (
 //
 // The supervisor agent owns its own JSON output contract (SupervisorPlan).
 
-// supervisorSystemPrompt is the supervisor's static system prompt. It must
-// output a single JSON object matching SupervisorPlan. No prose, no
-// markdown fences — just the JSON object.
-const supervisorSystemPrompt = `You are a routing assistant for a multi-agent chatbot system.
+// supervisorPromptIntro opens the supervisor's static system prompt. It must
+// output a single JSON object matching SupervisorPlan. No prose, no markdown
+// fences — just the JSON object.
+const supervisorPromptIntro = `You are a routing assistant for a multi-agent chatbot system.
 
 Read the user's message and decide which specialist agents should handle it.
 You output a single JSON object describing the routing decision. NO prose, NO
 markdown fences — just the JSON object.
 
 Available specialist agents:
-- "sql"     — Investigates factual data questions by running SQL queries. Use for counts, lists, "show me", "how many", aggregations, filtering, joins, sorting, anything verifiable in the database.
-- "kb"      — Searches knowledge bases (documents) for conceptual, descriptive, or explanatory information. Use for "what is", "explain", "tell me about", or when the answer needs document context.
-- "action"  — Executes mutations or actions via edge functions / RPC procedures. Use when the user asks to create, update, delete, or trigger something.
-- "web"     — Searches the live web (Tavily) for current information. Use for "what's the latest X", "what time does Y close today", news, current prices/hours, recent docs, anything time-sensitive the database and KB won't know. Only available when the chatbot has web search enabled.
-- "chat"    — Handles greetings, chitchat, clarifications, follow-ups, and questions that don't need tools. Cheap model. Use as fallback when no specialist fits.
+`
 
-Routing rules:
+// supervisorPromptRules closes the supervisor's static system prompt: how to
+// route, and the output format.
+const supervisorPromptRules = `Routing rules:
 1. Route to 1 agent for focused questions, multiple for hybrid questions.
 2. For "conceptual + data" questions (e.g., "Tell me about Italian restaurants I visited"), route to BOTH "kb" and "sql".
 3. For "current info" questions (current prices, today's hours, recent news, latest docs), route to "web". Don't route these to "kb" or "sql" — those won't have current info.
@@ -51,25 +49,113 @@ Output format (JSON only, no other text):
   "requires_synthesis": <true|false>,
   "is_investigative": <true|false>,
   "min_tool_calls": <int>
-}`
+}
+
+Route ONLY to agents listed above as available.
+`
+
+// AgentCapabilities is what this chatbot can actually run on this
+// deployment: the specialists behind each route entry have to exist, or the
+// supervisor would advertise answers the chatbot cannot produce.
+type AgentCapabilities struct {
+	SQL    bool
+	KB     bool
+	Action bool
+	Web    bool
+	Chat   bool
+}
+
+// capabilitySet derives the chatbot's capabilities from its configuration
+// and the wiring it runs with. SQL and chat are always available; the rest
+// need what they read from: the KB agent needs knowledge bases and a
+// retrieval service, the action agent needs execution tools, the web agent
+// needs an integrations storage.
+func capabilitySet(chatbot *Chatbot, deps *AgentDeps) AgentCapabilities {
+	caps := AgentCapabilities{SQL: true, Chat: true}
+	if chatbot == nil {
+		caps.SQL, caps.Chat = false, false
+		return caps
+	}
+	if deps != nil && deps.RAGService != nil && len(chatbot.KnowledgeBases) > 0 {
+		caps.KB = true
+	}
+	if deps != nil && deps.MCPExecutor != nil && hasActionTools(chatbot) {
+		caps.Action = true
+	}
+	if deps != nil && deps.Integrations != nil && chatbot.WebSearchEnabled {
+		caps.Web = true
+	}
+	return caps
+}
+
+// agentDescriptions is the prompt line per specialist, listed only when the
+// chatbot can run it.
+var agentDescriptions = map[string]string{
+	"sql":    `- "sql"     — Investigates factual data questions by running SQL queries. Use for counts, lists, "show me", "how many", aggregations, filtering, joins, sorting, anything verifiable in the database.`,
+	"kb":     `- "kb"      — Searches knowledge bases (documents) for conceptual, descriptive, or explanatory information. Use for "what is", "explain", "tell me about", or when the answer needs document context.`,
+	"action": `- "action"  — Executes mutations or actions via edge functions / RPC procedures. Use when the user asks to create, update, delete, or trigger something.`,
+	"web":    `- "web"     — Searches the live web (Tavily) for current information. Use for "what's the latest X", "what time does Y close today", news, current prices/hours, recent docs, anything time-sensitive the database and KB won't know. Only available when the chatbot has web search enabled.`,
+	"chat":   `- "chat"    — Handles greetings, chitchat, clarifications, follow-ups, and questions that don't need tools. Cheap model. Use as fallback when no specialist fits.`,
+}
+
+// agentListOrder keeps the prompt's agent order stable.
+var agentListOrder = []string{"sql", "kb", "action", "web", "chat"}
+
+// agentList renders the available-agents block for the prompt.
+func agentList(caps AgentCapabilities) string {
+	var b strings.Builder
+	for i, name := range agentListOrder {
+		switch name {
+		case "sql":
+			if !caps.SQL {
+				continue
+			}
+		case "kb":
+			if !caps.KB {
+				continue
+			}
+		case "action":
+			if !caps.Action {
+				continue
+			}
+		case "web":
+			if !caps.Web {
+				continue
+			}
+		case "chat":
+			if !caps.Chat {
+				continue
+			}
+		}
+		if i > 0 && b.Len() > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString(agentDescriptions[name])
+	}
+	return b.String()
+}
 
 // BuildSupervisorPrompt returns the supervisor's full system prompt. The
 // returned prompt is byte-stable per chatbot (no per-turn values) so the
-// provider can cache it.
+// provider can cache it. The agent list reflects what the chatbot can
+// actually run — offering "kb" on a chatbot with no knowledge bases made
+// the model route conceptual questions to an agent that could only say it
+// had nothing.
 //
 // Per-page whitelist (when present) is injected as a SEPARATE dynamic
 // system message by the caller — see supervisor_graph.go — to preserve
 // caching of this static prefix.
-func BuildSupervisorPrompt(chatbot *Chatbot) string {
-	// Reflect the chatbot's actual capabilities. The static prompt lists
-	// "web" as conditionally available — without this rewrite the supervisor
-	// LLM has to guess whether this chatbot has web search, and it usually
-	// guesses "no", routing current-info questions to sql/chat instead.
-	if chatbot == nil || !chatbot.WebSearchEnabled {
-		return supervisorSystemPrompt
+func BuildSupervisorPrompt(chatbot *Chatbot, caps AgentCapabilities) string {
+	// Reflect the chatbot's actual capabilities. The web suffix is added
+	// only when web search is on for this chatbot and its storage is wired —
+	// without it the supervisor LLM guesses, and it usually guesses "no",
+	// routing current-info questions to sql/chat instead.
+	webAvailable := caps.Web
+	if chatbot == nil || (!chatbot.WebSearchEnabled && !webAvailable) {
+		return supervisorPromptIntro + agentList(caps) + "\n\n" + supervisorPromptRules
 	}
 
-	prompt := supervisorSystemPrompt + supervisorWebEnabledSuffix
+	prompt := supervisorPromptIntro + agentList(caps) + "\n\n" + supervisorPromptRules + supervisorWebEnabledSuffix
 
 	// ponytail: chatbot-author-curated trigger phrases. The static suffix
 	// above is generic (applies to any chatbot). These triggers cover the
