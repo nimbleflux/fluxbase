@@ -149,7 +149,24 @@ make build-lite
 make build BUILD_TAGS="ocr vips"
 ```
 
-### 3. Linux quick path (Debian / Ubuntu)
+### 3. Running in development
+
+With a PostgreSQL instance reachable (see `FLUXBASE_DATABASE_*` in your env or
+`fluxbase.yaml`), three `make` targets cover the common loops:
+
+| Target | What runs | Footprint (measured, linux/amd64) |
+| --- | --- | --- |
+| `make dev` | Server + Vite HMR for the admin UI at `:5050` | server ~63 MB, Vite ~620 MB |
+| `make dev-backend` | Server only, admin UI served from the embedded build at `:8080/admin` | server ~63 MB |
+| `make dev-lite` | `make dev` without the C media build tags | same as `make dev` |
+
+`make dev-backend` is the lightweight loop for backend work — no Vite, no SDK
+builds beyond the embedded runtime SDK, roughly a third of the total memory
+(measured stack: server 63 MB + the Postgres container). `run-server.sh` also
+caps the dev database pool at 10/1 connections and enables the embedded admin
+UI unless you set those variables yourself.
+
+### 4. Linux quick path (Debian / Ubuntu)
 
 ```bash
 sudo apt-get update

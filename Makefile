@@ -1,4 +1,4 @@
-.PHONY: release-check release-notes help dev dev-lite dev-full ensure-embed-placeholder ensure-embedded-sdk ensure-sdks build build-lite build-full clean fmt lint lint-go lint-typescript test migrate-up migrate-down migrate-create db-reset db-reset-full db-grants deps setup-dev install-hooks uninstall-hooks docs docs-build docs-check-links version docker-build docker-push release cli cli-install cli-completions viz-deps viz-deps-svg viz-internal viz-callgraph viz-callgraph-svg viz-uml viz-uml-api viz-uml-auth viz-module-deps viz-all test-cleanup test-cli
+.PHONY: release-check release-notes help dev dev-backend dev-lite dev-full ensure-embed-placeholder ensure-embedded-sdk ensure-sdks build build-lite build-full clean fmt lint lint-go lint-typescript test migrate-up migrate-down migrate-create db-reset db-reset-full db-grants deps setup-dev install-hooks uninstall-hooks docs docs-build docs-check-links version docker-build docker-push release cli cli-install cli-completions viz-deps viz-deps-svg viz-internal viz-callgraph viz-callgraph-svg viz-uml viz-uml-api viz-uml-auth viz-module-deps viz-all test-cleanup test-cli
 
 # Variables
 BINARY_NAME=fluxbase-server
@@ -143,6 +143,17 @@ dev: ## Fast dev: backend + frontend (skips admin build, uses Vite HMR at :5050)
 	@echo "${YELLOW}Press Ctrl+C to stop both servers${NC}"
 	@echo ""
 	@bash -c 'trap "kill 0" EXIT; ./run-server.sh & SERVER_PID=$$!; cd admin && unset NODE_OPTIONS && bun run dev & VITE_PID=$$!; wait -n 2>/dev/null || while kill -0 $$SERVER_PID 2>/dev/null && kill -0 $$VITE_PID 2>/dev/null; do sleep 1; done'
+
+dev-backend: ## Dev: backend only, admin served from the embed (no Vite; ~1/3 the memory)
+	@echo "${YELLOW}Starting backend-only development environment...${NC}"
+	@lsof -ti:8080 | xargs -r kill -9 2>/dev/null || true
+	@$(MAKE) ensure-embedded-sdk
+	@$(MAKE) ensure-embed-placeholder
+	@echo "${GREEN}Backend + embedded admin UI:${NC} http://localhost:8080/admin"
+	@echo ""
+	@echo "${YELLOW}Press Ctrl+C to stop the server${NC}"
+	@echo ""
+	@./run-server.sh
 
 ensure-embed-placeholder:
 	@if [ ! -f "internal/adminui/dist/index.html" ]; then \
