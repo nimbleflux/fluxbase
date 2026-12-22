@@ -111,6 +111,7 @@ func init() {
 	rootCmd.AddCommand(servicekeysCmd)
 	rootCmd.AddCommand(branchCmd)
 	rootCmd.AddCommand(adminCmd)
+	rootCmd.AddCommand(genCmd)
 	rootCmd.AddCommand(usersCmd)
 }
 

@@ -250,7 +250,7 @@ func (si *SchemaInspector) getColumns(ctx context.Context, q querier, schema, ta
 		SELECT
 			c.column_name,
 			CASE
-				WHEN c.data_type = 'USER-DEFINED' THEN c.udt_name
+				WHEN c.data_type IN ('USER-DEFINED', 'ARRAY') THEN c.udt_name
 				ELSE c.data_type
 			END as data_type,
 			c.is_nullable,
@@ -603,7 +603,7 @@ func (si *SchemaInspector) batchGetColumns(ctx context.Context, q querier, schem
 			c.table_name,
 			c.column_name,
 			CASE
-				WHEN c.data_type = 'USER-DEFINED' THEN c.udt_name
+				WHEN c.data_type IN ('USER-DEFINED', 'ARRAY') THEN c.udt_name
 				ELSE c.data_type
 			END as data_type,
 			c.is_nullable,

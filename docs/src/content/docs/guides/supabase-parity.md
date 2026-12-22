@@ -42,7 +42,7 @@ surface (docs link where one exists).
 
 | Supabase capability | Status | Notes |
 | --- | --- | --- |
-| Generated TypeScript types (`supabase gen types`) | Roadmap — next | `fluxbase gen types typescript` from the live schema (Row/Insert/Update per table); the declarative schema engine already has the introspection needed |
+| Generated TypeScript types (`supabase gen types`) | [CLI: `fluxbase gen types typescript`](/cli/) | Supabase-shaped `Database` interface: per-table Row/Insert/Update/Relationships, Views, Enums, Json alias; same type quirks (bigint/numeric as string) |
 | Phone/SMS auth | Roadmap | OTP infrastructure exists (email OTP); needs SMS providers (Twilio/Vonage) and a phone column on identities |
 | Self-service credential update (`updateUser`) | Roadmap | The missing piece for anonymous→permanent conversion from the client |
 | Resumable uploads (tus) | Roadmap | Multipart uploads cover chunked upload; true resume-after-interrupt is not implemented |
