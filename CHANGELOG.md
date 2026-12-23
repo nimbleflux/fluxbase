@@ -7,6 +7,21 @@ This file is generated from the conventional-commit history by
 [git-cliff](https://github.com/orhun/git-cliff) at release time — do not
 hand-edit release sections. See RELEASING.md for the release process.
 
+## v2026.12.4 (2026-12-23)
+
+
+### Documentation
+
+
+- The parity map links the REST API guide where it lives @bartcode
+
+
+### Miscellaneous
+
+
+- Update version to 2026.12.4-rc.1 in deployment files @github-actions[bot]
+
+
 ## v2026.12.4-rc.1 (2026-12-22)
 
 
