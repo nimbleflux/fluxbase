@@ -13,7 +13,7 @@ surface (docs link where one exists).
 
 | Supabase | Fluxbase | Notes |
 | --- | --- | --- |
-| PostgREST auto-API | [REST API](/guides/http/) (PostgREST conventions) | CRUD, filters, ordering, pagination, upsert with `Prefer: resolution=…`/`missing=default` semantics |
+| PostgREST auto-API | [REST API](/guides/tutorials/first-api/) (PostgREST conventions) | CRUD, filters, ordering, pagination, upsert with `Prefer: resolution=…`/`missing=default` semantics |
 | GoTrue auth | [Authentication](/guides/authentication/) | Email/password, magic links, OTP, OAuth/OIDC, SAML SSO, MFA/TOTP, CAPTCHA, impersonation, admin users/sessions |
 | `signInAnonymously` and `updateUser` conversion | [Anonymous sign-in](/guides/authentication/#anonymous-authentication) | Real guest identities, `is_anonymous` claim, self-service conversion with `updateUser({ email, password })`; the claim clears on the next token refresh |
 | Storage | [Storage](/guides/storage/) | Buckets, policies, multipart uploads, signed URLs, sharing |
