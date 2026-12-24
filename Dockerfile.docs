@@ -34,6 +34,12 @@ COPY docs/ ./docs/
 # Install dependencies (this sets up workspace symlinks correctly)
 RUN bun install --frozen-lockfile
 
+# Build the sdk first: sdk-react's docs import the sdk's types through its
+# package entry (./dist/index.d.ts), and sdk/dist is gitignored so it is
+# never in the build context. Without this the sdk-react typedoc fails to
+# resolve the module and the docs build dies with NoReflectionsError.
+RUN cd sdk && bun run build
+
 # Build the static site (Astro/Starlight with starlight-typedoc)
 # Set NODE_OPTIONS to provide a localstorage file path for Node.js 25
 ENV NODE_OPTIONS="--localstorage-file=/tmp/localstorage.db"
