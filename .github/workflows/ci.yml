@@ -1263,7 +1263,25 @@ jobs:
           git fetch --tags --force
           LATEST_TAG_VERSION=$(git tag -l 'v*' | sort -V | tail -n1 | sed 's/^v//')
           [ -n "$LATEST_TAG_VERSION" ] || LATEST_TAG_VERSION=$(cat VERSION)
-          TARGET=$(printf '%s\n%s\n' "$(cat VERSION)" "$LATEST_TAG_VERSION" | sort -V | tail -n1)
+          # sort -V orders a release BEFORE its own release candidate
+          # (v2026.12.4 < v2026.12.4-rc.1), which made every RC-to-stable
+          # promotion fail this check. Pick the newest the way semver does:
+          # a stable supersedes an rc of the same triple.
+          TARGET=$(python3 - "$(cat VERSION)" "$LATEST_TAG_VERSION" <<'PY'
+          import re, sys
+
+          def key(v):
+              m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?", v.strip())
+              if not m:
+                  raise SystemExit(f"unparseable version: {v!r}")
+              major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+              rc = int(m.group(4)) if m.group(4) else 0
+              stable = m.group(4) is None
+              return (major, minor, patch, stable, rc)
+
+          print(max(sys.argv[1:], key=key))
+          PY
+          )
           echo "Re-applying version ${TARGET} to a clean tree"
           scripts/set-version.sh "$TARGET" --check
 
