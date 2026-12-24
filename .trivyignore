@@ -1,0 +1,10 @@
+# Trivy's bun.lock analyzer reads declared dependency ranges and does not
+# apply the root package.json overrides: it reports domutils "3.2.2" from
+# css-select's declared range under svgo (admin's build-time SVG optimizer),
+# even though the overridden resolution (package.json overrides.domutils =
+# ^4.1.2, which contains the fix) installs 4.1.2 in every real tree that has
+# node_modules. Nothing first-party imports domutils.
+# Revisit when svgo ships a css-select that declares domutils >= 4.1.0,
+# then remove these entries.
+CVE-2026-145164
+CVE-2026-145165
