@@ -7,6 +7,27 @@ This file is generated from the conventional-commit history by
 [git-cliff](https://github.com/orhun/git-cliff) at release time — do not
 hand-edit release sections. See RELEASING.md for the release process.
 
+## v2026.12.5 (2026-12-24)
+
+
+### Build
+
+
+- **docs:** The docs image builds the sdk before the docs @bartcode
+
+
+### CI
+
+
+- The version-drift check survives an RC-to-stable promotion @bartcode
+
+
+### Miscellaneous
+
+
+- Update version to 2026.12.4 in deployment files @github-actions[bot]
+
+
 ## v2026.12.4 (2026-12-23)
 
 
