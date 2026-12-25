@@ -7,6 +7,51 @@ This file is generated from the conventional-commit history by
 [git-cliff](https://github.com/orhun/git-cliff) at release time — do not
 hand-edit release sections. See RELEASING.md for the release process.
 
+## v2026.12.6 (2026-12-25)
+
+
+### Bug fixes
+
+
+- **ai:** Execute_sql, query_table and vector search skip the confirm question @bartcode
+
+
+### Build
+
+
+- Override domutils to 4.1.2 for the domutils CVEs @bartcode
+
+
+### CI
+
+
+- Ignore the domutils CVE findings trivy cannot see past @bartcode
+
+
+### Dependencies
+
+
+- **deps:** Update dependency axios to ^1.22.0 [security] @renovate[bot]
+
+
+### Features
+
+
+- **ai:** Confirm-actions asks before calls that can write, not before reads @bartcode
+
+
+### Miscellaneous
+
+
+- Update version to 2026.12.5 in deployment files @github-actions[bot]
+
+
+### Tests
+
+
+- **ai:** The routing eval runs a corpus from outside the repo @bartcode
+
+
 ## v2026.12.5 (2026-12-24)
 
 
