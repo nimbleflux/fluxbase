@@ -99,6 +99,10 @@ type Chatbot struct {
 	MaxToolIterations int          `json:"max_tool_iterations,omitempty"` // Max tool calling iterations (default: 5)
 	ShowReasoning     bool         `json:"show_reasoning,omitempty"`      // If true, expose agent reasoning to users
 	PageProfiles      PageProfiles `json:"page_profiles,omitempty"`       // Per-page routing/config overrides (Level 2 page-aware chatbots)
+	// ConfirmationTimeout overrides how long a confirm-actions question waits
+	// for the user's answer (default 2m). Parsed from code in
+	// PopulateDerivedFields — no DB column, like SupervisorAgentModels.
+	ConfirmationTimeout time.Duration `json:"confirmation_timeout,omitempty"`
 	// SupervisorAgentModels optionally overrides the model used per specialist
 	// agent in supervisor mode. Keys are agent names: "supervisor", "sql",
 	// "kb", "action", "chat", "verifier". Missing keys fall
@@ -394,6 +398,11 @@ var (
 
 	// @fluxbase:confirm-actions true
 	confirmActionsPattern = regexp.MustCompile(`@fluxbase:confirm-actions\s+(true|false)`)
+
+	// @fluxbase:confirmation-timeout 10m
+	// Optional per-chatbot override of how long a confirm-actions question
+	// waits for the user's answer (default 2m).
+	confirmationTimeoutPattern = regexp.MustCompile(`@fluxbase:confirmation-timeout\s+([^\n*]+)`)
 
 	// @fluxbase:supervisor-domain-prompt false
 	// Opt-out from delivering the chatbot's own prompt to the specialist
@@ -1197,6 +1206,14 @@ func (c *Chatbot) PopulateDerivedFields() {
 			if matches := webSearchPattern.FindStringSubmatch(c.Code); len(matches) > 1 {
 				v := strings.ToLower(matches[1])
 				c.WebSearchEnabled = v == "enabled" || v == "true"
+			}
+			// Confirmation-timeout override (no DB column). Accepts the same
+			// duration shapes as conversation-ttl; invalid values keep the 2m
+			// default rather than poisoning every confirm question.
+			if matches := confirmationTimeoutPattern.FindStringSubmatch(c.Code); len(matches) > 1 {
+				if wait, err := parseConversationTTL(matches[1]); err == nil && wait > 0 {
+					c.ConfirmationTimeout = wait
+				}
 			}
 			// Response-cache opt-in (no DB column)
 			if matches := responseCachePattern.FindStringSubmatch(c.Code); len(matches) > 1 {
