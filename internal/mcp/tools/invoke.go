@@ -228,6 +228,11 @@ func (t *InvokeFunctionTool) Execute(ctx context.Context, args map[string]any, a
 		req.UserEmail = authCtx.UserEmail
 	}
 	req.UserRole = authCtx.UserRole
+	// Tenant scoping, same as the HTTP execute path (handler_execute.go reads
+	// it from request locals): the runtime refuses service-token generation
+	// without it, so a tenancy-enabled deployment would fail every AI-side
+	// function invocation with "cannot execute without tenant context".
+	req.TenantID = authCtx.TenantID
 
 	log.Debug().
 		Str("function", fn.Name).
