@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -191,4 +192,31 @@ func TestConfirmerFor_CoversTheWiring(t *testing.T) {
 	// returned and asks over the socket.
 	live := h.confirmerFor(&ChatContext{Ctx: context.Background()}, optedIn)
 	require.NotNil(t, live)
+}
+
+// TestParseConfirmationTimeout covers the per-chatbot override of how long a
+// confirm-actions question waits. Plan proposals are long; reviewing a dozen
+// items past the 2m default drops a late approval silently, so deployments
+// raise it per chatbot. The value rides PopulateDerivedFields (no DB column).
+func TestParseConfirmationTimeout(t *testing.T) {
+	chatbot := &Chatbot{Name: "bot", Code: "/**\n * @fluxbase:confirmation-timeout 10m\n */\nexport default `x`;"}
+	chatbot.PopulateDerivedFields()
+	assert.Equal(t, 10*time.Minute, chatbot.ConfirmationTimeout)
+
+	// Hours, bare numbers (hours), and h+m compounds all parse via the
+	// conversation-ttl shape parser.
+	chatbot = &Chatbot{Name: "bot", Code: "/**\n * @fluxbase:confirmation-timeout 1h30m\n */\nexport default `x`;"}
+	chatbot.PopulateDerivedFields()
+	assert.Equal(t, 90*time.Minute, chatbot.ConfirmationTimeout)
+
+	// Absent annotation keeps the zero value: confirmerFor then applies the
+	// 2m default.
+	chatbot = &Chatbot{Name: "bot", Code: "/**\n */\nexport default `x`;"}
+	chatbot.PopulateDerivedFields()
+	assert.Zero(t, chatbot.ConfirmationTimeout)
+
+	// Garbage values keep the default rather than poisoning every question.
+	chatbot = &Chatbot{Name: "bot", Code: "/**\n * @fluxbase:confirmation-timeout banana\n */\nexport default `x`;"}
+	chatbot.PopulateDerivedFields()
+	assert.Zero(t, chatbot.ConfirmationTimeout)
 }

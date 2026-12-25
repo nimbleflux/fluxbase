@@ -54,13 +54,16 @@ func (h *ChatHandler) handleConfirm(chatCtx *ChatContext, msg *ClientMessage) {
 	}
 }
 
-// confirmationWait is how long a specialist waits for the user's answer.
+// confirmationWait is how long a specialist waits for the user's answer by
+// default; @fluxbase:confirmation-timeout overrides it per chatbot. Plan
+// proposals can be long — reviewing a dozen proposed items takes longer than
+// the default, and a late answer after the timeout is dropped silently.
 const confirmationWait = 2 * time.Minute
 
 // requestConfirmation is the Confirmer of a live connection: it sends the
 // confirmation_required event and waits for the client's confirm message,
 // which the read loop delivers through answerConfirmation.
-func (h *ChatHandler) requestConfirmation(ctx context.Context, chatCtx *ChatContext, req ConfirmationRequest) ConfirmationDecision {
+func (h *ChatHandler) requestConfirmation(ctx context.Context, chatCtx *ChatContext, req ConfirmationRequest, wait time.Duration) ConfirmationDecision {
 	req.ConfirmationID = uuid.NewString()
 	answer := chatCtx.askConfirmation(req.ConfirmationID)
 	defer chatCtx.closeConfirmation(req.ConfirmationID)
@@ -82,7 +85,7 @@ func (h *ChatHandler) requestConfirmation(ctx context.Context, chatCtx *ChatCont
 		return ConfirmationDecision{Reason: "declined"}
 	case <-ctx.Done():
 		return ConfirmationDecision{Reason: "cancelled"}
-	case <-time.After(confirmationWait):
+	case <-time.After(wait):
 		return ConfirmationDecision{Reason: "timeout"}
 	}
 }
@@ -105,8 +108,12 @@ func (h *ChatHandler) confirmerFor(chatCtx *ChatContext, chatbot *Chatbot) Confi
 	if chatCtx == nil || chatCtx.Conn == nil {
 		return declineWithoutConfirmer
 	}
+	wait := confirmationWait
+	if chatbot.ConfirmationTimeout > 0 {
+		wait = chatbot.ConfirmationTimeout
+	}
 	return func(ctx context.Context, req ConfirmationRequest) ConfirmationDecision {
-		return h.requestConfirmation(ctx, chatCtx, req)
+		return h.requestConfirmation(ctx, chatCtx, req, wait)
 	}
 }
 

@@ -320,6 +320,7 @@ Available metadata annotations:
 | `@fluxbase:response-cache`           | Serve single-turn questions from the semantic response cache                                                                                             | `false`                   |
 | `@fluxbase:stream`                   | Stream the answer as it is generated. Investigative turns always wait for verification, whatever this says                                                | `true`                    |
 | `@fluxbase:confirm-actions`          | Ask the user (a `confirmation_required` event) before the action agent executes a write; the client answers with a `confirm` message                      | `false`                   |
+| `@fluxbase:confirmation-timeout`     | How long a confirm-actions question waits for the user's answer before the model is told it timed out (e.g. `10m`, `1h30m`)                               | `2m`                      |
 
 ### Reasoning Mode
 
@@ -384,6 +385,18 @@ Everything else still asks, including calls to targets without the
 declaration, so the safe default is unchanged. An RPC's declaration is
 checked against its statement at sync and at execution; a function's is the
 author's promise.
+
+Questions wait **two minutes** for the user's answer by default; on a
+timeout (or a decline) the model is told the action was not performed.
+Chatbots whose questions deserve a longer read — whole-day plan proposals —
+raise it per chatbot:
+
+```
+* @fluxbase:confirmation-timeout 10m
+```
+
+A late answer after the timeout is dropped by the server, so the timeout
+should comfortably cover how long users realistically spend deciding.
 
 ### Response Cache
 
