@@ -366,6 +366,14 @@ told the action was not performed and must not retry it. See
 [ai-events](/guides/ai-events/) for the event shapes, and the admin test
 dialog, which renders the pending call with Approve/Decline buttons.
 
+**Both reasoning paths ask.** The gate covers the supervisor's action agent
+and the legacy ReAct loop alike: chatbots in `react`, `strict` or `none`
+mode, and supervisor chatbots that fall back to that loop after a graph
+error, are asked by the same rule — an opt-in that held on one path and was
+bypassed on the other would not be an opt-in. On the legacy loop a raw
+`execute_sql` write is judged by its statement too, so a chatbot whose
+allowed operations include writes is still only asked about its writes.
+
 **Read-only calls skip the question.** A chatbot that reads through the
 action agent — SQL lookups via `execute_sql`, stored lookups via
 `invoke_rpc`, a geocoder behind `invoke_function` — would face a question on

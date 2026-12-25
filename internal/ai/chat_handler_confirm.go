@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,7 +22,11 @@ type ConfirmationRequest struct {
 	ConversationID string `json:"-"`
 	Agent          string `json:"agent"`
 	ToolName       string `json:"tool_name"`
-	ToolArgs       json.RawMessage
+	// ToolArgs is the call's arguments as the model wrote them. The wire key
+	// is tool_args — the shape ai-events documents and every SDK reads. The
+	// field used to go out under its Go name, which left clients with a
+	// question that named the tool but never said what the call would do.
+	ToolArgs json.RawMessage `json:"tool_args,omitempty"`
 	// Reason is one line, written by the model, on what the call will do.
 	Reason string `json:"reason,omitempty"`
 }
@@ -115,6 +120,54 @@ func (h *ChatHandler) confirmerFor(chatCtx *ChatContext, chatbot *Chatbot) Confi
 	return func(ctx context.Context, req ConfirmationRequest) ConfirmationDecision {
 		return h.requestConfirmation(ctx, chatCtx, req, wait)
 	}
+}
+
+// confirmationRefusal is what the model reads when a call was not approved:
+// the action did not happen and must not be retried.
+func confirmationRefusal(reason string) string {
+	return fmt.Sprintf("The user did not approve this action (%s). It was not performed; do not retry it. Tell the user the action was not carried out.", reason)
+}
+
+// gateWriteCall is the confirmation gate every tool-execution path shares:
+// the supervisor's action agent and the legacy ReAct loop — which every
+// supervisor chatbot falls back to on a graph error, and which
+// react/strict/none chatbots use outright. A gate on one path only would
+// let the opt-in be bypassed on the other. readOnly is the caller's answer
+// for this specific call (MCPExecutor.CallIsReadOnly, or StatementIsReadOnly
+// for raw SQL). A nil confirm means there is no one to ask; that refuses the
+// call rather than executing it silently. The refusal text is the tool
+// result the model reads.
+func gateWriteCall(ctx context.Context, chatbot *Chatbot, readOnly bool, confirm Confirmer, req ConfirmationRequest) (string, bool) {
+	if chatbot == nil || !chatbot.ConfirmActions || readOnly {
+		return "", true
+	}
+	if confirm == nil {
+		return confirmationRefusal("no handler"), false
+	}
+	decision := confirm(ctx, req)
+	if decision.Approved {
+		return "", true
+	}
+	return confirmationRefusal(decision.Reason), false
+}
+
+// confirmToolCall is the legacy ReAct loop's confirmation gate: gateWriteCall
+// wired to this connection's confirmer. reason is the assistant text that
+// accompanied the tool call, shown to the user as what the call will do.
+// readOnly answers for this specific call and is only consulted once the
+// chatbot opted in, so everyone else pays nothing. It returns a refusal for
+// the model when the call must not run.
+func (h *ChatHandler) confirmToolCall(ctx context.Context, chatCtx *ChatContext, conversationID string, chatbot *Chatbot, toolName, rawArgs, reason string, readOnly func() bool) (string, bool) {
+	if chatbot == nil || !chatbot.ConfirmActions {
+		return "", true
+	}
+	return gateWriteCall(ctx, chatbot, readOnly(), h.confirmerFor(chatCtx, chatbot), ConfirmationRequest{
+		ConversationID: conversationID,
+		Agent:          "react",
+		ToolName:       toolName,
+		ToolArgs:       json.RawMessage(rawArgs),
+		Reason:         reason,
+	})
 }
 
 // askConfirmation opens a question and returns the channel its answer
