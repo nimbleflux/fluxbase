@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"github.com/nimbleflux/fluxbase/internal/database"
 	"github.com/nimbleflux/fluxbase/internal/mcp"
 )
 
@@ -18,11 +19,17 @@ func ChatbotAuthContext(chatCtx *ChatContext, chatbot *Chatbot) *mcp.AuthContext
 
 	var userID *string
 	var userRole string
+	var tenantID string
 	if chatCtx != nil {
 		if chatCtx.UserID != nil {
 			userID = chatCtx.UserID
 		}
 		userRole = chatCtx.Role
+		// The WS handler resolves the connection's tenant from request locals
+		// into the context (chat_handler.go newChatContext). Tools that spawn
+		// tenant-scoped work — edge function execution needs it to mint the
+		// tenant_service runtime token — read it from here.
+		tenantID = database.TenantFromContext(chatCtx.Ctx)
 	}
 
 	// Build metadata with chatbot-specific configuration
@@ -61,6 +68,7 @@ func ChatbotAuthContext(chatCtx *ChatContext, chatbot *Chatbot) *mcp.AuthContext
 	return &mcp.AuthContext{
 		UserID:   userID,
 		UserRole: userRole,
+		TenantID: tenantID,
 		AuthType: "chatbot",
 		Scopes:   scopes,
 		// Chatbots never bypass RLS - they always operate as the authenticated user
