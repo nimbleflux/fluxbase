@@ -17,9 +17,17 @@ import (
 	"github.com/nimbleflux/fluxbase/internal/runtime"
 )
 
+// functionLookup is the part of the function storage the invoke tool uses.
+// An interface so tests can answer the read-only question from a stand-in.
+// *functions.Storage satisfies it.
+type functionLookup interface {
+	GetFunctionByNamespace(ctx context.Context, name, namespace string) (*functions.EdgeFunction, error)
+	GetFunction(ctx context.Context, name string) (*functions.EdgeFunction, error)
+}
+
 // InvokeFunctionTool implements the invoke_function MCP tool
 type InvokeFunctionTool struct {
-	storage      *functions.Storage
+	storage      functionLookup
 	runtime      *runtime.DenoRuntime
 	publicURL    string
 	functionsDir string
@@ -79,6 +87,50 @@ func (t *InvokeFunctionTool) InputSchema() map[string]any {
 
 func (t *InvokeFunctionTool) RequiredScopes() []string {
 	return []string{mcp.ScopeExecuteFunctions}
+}
+
+// CallIsReadOnly answers whether this invocation targets a function whose
+// source declares @fluxbase:readonly (mcp.ReadOnlyCallChecker). Anything
+// else — no declaration, an unknown function, a failed lookup — is reported
+// as a write, so the caller's safe default holds.
+func (t *InvokeFunctionTool) CallIsReadOnly(ctx context.Context, args map[string]any, _ *mcp.AuthContext) (bool, error) {
+	name, ok := args["name"].(string)
+	if !ok || name == "" {
+		return false, fmt.Errorf("function name is required")
+	}
+	if t.storage == nil {
+		return false, fmt.Errorf("function storage is not configured")
+	}
+
+	namespace := ""
+	if ns, ok := args["namespace"].(string); ok {
+		namespace = ns
+	}
+
+	var fn *functions.EdgeFunction
+	var err error
+	if namespace != "" {
+		fn, err = t.storage.GetFunctionByNamespace(ctx, name, namespace)
+	} else {
+		fn, err = t.storage.GetFunction(ctx, name)
+	}
+	if err != nil {
+		return false, err
+	}
+	if fn == nil {
+		return false, nil
+	}
+
+	// Prefer the original source (the annotated one); fall back to the code
+	// that runs when no original was kept.
+	code := ""
+	if fn.OriginalCode != nil {
+		code = *fn.OriginalCode
+	}
+	if strings.TrimSpace(code) == "" {
+		code = fn.Code
+	}
+	return functions.SourceDeclaresReadOnly(code), nil
 }
 
 func (t *InvokeFunctionTool) Execute(ctx context.Context, args map[string]any, authCtx *mcp.AuthContext) (*mcp.ToolResult, error) {
@@ -228,10 +280,18 @@ func (t *InvokeFunctionTool) Execute(ctx context.Context, args map[string]any, a
 	}, nil
 }
 
+// procedureLookup is the part of the RPC storage the invoke tool uses.
+// An interface so tests can answer the read-only question from a stand-in.
+// *rpc.Storage satisfies it.
+type procedureLookup interface {
+	GetProcedureByName(ctx context.Context, namespace, name string) (*rpc.Procedure, error)
+	GetProcedureByNameAnyNamespace(ctx context.Context, name string) (*rpc.Procedure, error)
+}
+
 // InvokeRPCTool implements the invoke_rpc MCP tool
 type InvokeRPCTool struct {
 	executor *rpc.Executor
-	storage  *rpc.Storage
+	storage  procedureLookup
 }
 
 // NewInvokeRPCTool creates a new invoke_rpc tool
@@ -273,6 +333,49 @@ func (t *InvokeRPCTool) InputSchema() map[string]any {
 
 func (t *InvokeRPCTool) RequiredScopes() []string {
 	return []string{mcp.ScopeExecuteRPC}
+}
+
+// CallIsReadOnly answers whether this invocation targets a procedure whose
+// source declares @fluxbase:readonly (mcp.ReadOnlyCallChecker). The answer
+// is still false for a mislabelled procedure — the executor refuses those —
+// so the caller's safe default holds for anything but a clean declaration.
+func (t *InvokeRPCTool) CallIsReadOnly(ctx context.Context, args map[string]any, _ *mcp.AuthContext) (bool, error) {
+	name, ok := args["name"].(string)
+	if !ok || name == "" {
+		return false, fmt.Errorf("procedure name is required")
+	}
+	if t.storage == nil {
+		return false, fmt.Errorf("procedure storage is not configured")
+	}
+
+	namespace := ""
+	if ns, ok := args["namespace"].(string); ok {
+		namespace = ns
+	}
+
+	// The same resolution Execute uses, so the answer is about the procedure
+	// that would actually run.
+	var proc *rpc.Procedure
+	var err error
+	if namespace != "" {
+		proc, err = t.storage.GetProcedureByName(ctx, namespace, name)
+	} else {
+		proc, err = t.storage.GetProcedureByNameAnyNamespace(ctx, name)
+	}
+	if err != nil {
+		return false, err
+	}
+	if proc == nil {
+		return false, nil
+	}
+	// Vouch only when the declaration holds, judged the way the executor
+	// judges it: a mislabelled procedure would be refused at execution, and
+	// the caller must still ask, giving the model a chance to route to a
+	// confirmed write instead of a refused call.
+	if !proc.IsReadOnly() {
+		return false, nil
+	}
+	return rpc.NewValidator().ValidateSQL(proc.SQLQuery, proc.AllowedTables, proc.AllowedSchemas).ReadOnly, nil
 }
 
 func (t *InvokeRPCTool) Execute(ctx context.Context, args map[string]any, authCtx *mcp.AuthContext) (*mcp.ToolResult, error) {

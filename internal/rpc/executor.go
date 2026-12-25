@@ -167,6 +167,15 @@ func (e *Executor) Execute(ctx context.Context, execCtx *ExecuteContext) (*Execu
 		return e.failExecutionWithContext(ctx, exec, execCtx, start, fmt.Sprintf("SQL validation failed: %v", validationResult.Errors))
 	}
 
+	// A procedure that declares @fluxbase:readonly is exempt from the chatbot's
+	// write confirmation (AI confirm-actions), so the declaration has to hold:
+	// refuse a declared procedure whose statement can write rather than run it
+	// unasked.
+	if execCtx.Procedure.IsReadOnly() && !validationResult.ReadOnly {
+		return e.failExecutionWithContext(ctx, exec, execCtx, start,
+			"Procedure declares @fluxbase:readonly but its statement can write data")
+	}
+
 	if !execCtx.DisableExecutionLogs {
 		e.appendLog(ctx, exec.ID, 3, "info", fmt.Sprintf("SQL validation passed. Tables: %v, Operations: %v",
 			validationResult.TablesAccessed, validationResult.OperationsUsed))

@@ -695,3 +695,66 @@ SELECT 1;`
 		assert.Nil(t, annotations.Schedule)
 	})
 }
+
+// TestParseAnnotations_ReadOnly covers @fluxbase:readonly on its own, with an
+// explicit value, and absent.
+func TestParseAnnotations_ReadOnly(t *testing.T) {
+	t.Run("the flag alone declares read-only", func(t *testing.T) {
+		annotations, sql, err := ParseAnnotations("-- @fluxbase:readonly\nSELECT 1;")
+		require.NoError(t, err)
+		assert.True(t, annotations.ReadOnly)
+		assert.Equal(t, "SELECT 1;", sql, "the annotation line is not part of the SQL")
+	})
+
+	t.Run("explicit values", func(t *testing.T) {
+		for _, tc := range []struct {
+			value    string
+			expected bool
+		}{
+			{"true", true},
+			{"false", false},
+		} {
+			annotations, _, err := ParseAnnotations("-- @fluxbase:readonly " + tc.value + "\nSELECT 1;")
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected, annotations.ReadOnly, "value: %s", tc.value)
+		}
+	})
+
+	t.Run("absent keeps the safe default", func(t *testing.T) {
+		annotations, _, err := ParseAnnotations("-- @fluxbase:name get_visits\nSELECT 1;")
+		require.NoError(t, err)
+		assert.False(t, annotations.ReadOnly)
+	})
+}
+
+// TestProcedure_IsReadOnly covers the runtime view: the declaration is read
+// from the source a procedure was stored with, so it survives a round trip
+// through rpc.procedures without a column of its own.
+func TestProcedure_IsReadOnly(t *testing.T) {
+	t.Run("declared in the stored source", func(t *testing.T) {
+		proc := &Procedure{
+			OriginalCode: "-- @fluxbase:description List visits\n-- @fluxbase:readonly\nSELECT * FROM visits;",
+			SQLQuery:     "SELECT * FROM visits;",
+		}
+		assert.True(t, proc.IsReadOnly())
+	})
+
+	t.Run("falls back to sql_query when no original was kept", func(t *testing.T) {
+		// The MCP sync path stores the annotated code in both columns.
+		proc := &Procedure{SQLQuery: "-- @fluxbase:readonly\nSELECT 1;"}
+		assert.True(t, proc.IsReadOnly())
+	})
+
+	t.Run("not declared", func(t *testing.T) {
+		proc := &Procedure{
+			OriginalCode: "-- @fluxbase:readonly false\nDELETE FROM visits WHERE id = $id;",
+			SQLQuery:     "DELETE FROM visits WHERE id = $id;",
+		}
+		assert.False(t, proc.IsReadOnly())
+	})
+
+	t.Run("the word inside the SQL body is not a declaration", func(t *testing.T) {
+		proc := &Procedure{SQLQuery: "SELECT '-- @fluxbase:readonly' AS note;"}
+		assert.False(t, proc.IsReadOnly())
+	})
+}

@@ -365,6 +365,17 @@ told the action was not performed and must not retry it. See
 [ai-events](/guides/ai-events/) for the event shapes, and the admin test
 dialog, which renders the pending call with Approve/Decline buttons.
 
+**Read-only targets skip the question.** A chatbot that reads through the
+action agent — stored lookups via `invoke_rpc`, a geocoder behind
+`invoke_function` — would face a question on nearly every turn. Calls whose
+target declares `@fluxbase:readonly` (on the
+[procedure](/guides/rpc/#read-only-procedures) or the
+[function](/guides/edge-functions/#read-only-annotation)) run without asking;
+everything else still asks, including calls to targets without the
+declaration, so the safe default is unchanged. An RPC's declaration is
+checked against its statement at sync and at execution; a function's is the
+author's promise.
+
 ### Response Cache
 
 Chatbots that answer frequently-repeated questions can serve those answers

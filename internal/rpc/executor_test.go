@@ -1606,3 +1606,32 @@ func TestExecutor_buildParameterizedSQL_LexicalContext(t *testing.T) {
 		})
 	}
 }
+
+// TestExecutor_ReadOnlyDeclaration_RefusesWritingStatement covers the check
+// that keeps @fluxbase:readonly honest: a procedure that declares itself
+// read-only but carries a statement that can write is refused instead of
+// run. Without it, a mislabelled procedure would skip the chatbot's
+// confirmation and still write.
+func TestExecutor_ReadOnlyDeclaration_RefusesWritingStatement(t *testing.T) {
+	e := &Executor{validator: NewValidator()}
+
+	declared := &Procedure{
+		Name:         "add_visit",
+		OriginalCode: "-- @fluxbase:readonly\nINSERT INTO visits (name) VALUES ($name);",
+		SQLQuery:     "INSERT INTO visits (name) VALUES ($name);",
+	}
+	require.True(t, declared.IsReadOnly(), "the fixture declares read-only")
+
+	result, err := e.Execute(context.Background(), &ExecuteContext{
+		Procedure:            declared,
+		Params:               map[string]interface{}{"name": "Berlin"},
+		DisableExecutionLogs: true,
+	})
+
+	// A refused execution is a failed result, not a transport error.
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, StatusFailed, result.Status)
+	require.NotNil(t, result.Error)
+	assert.Contains(t, *result.Error, "@fluxbase:readonly")
+}

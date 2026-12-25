@@ -168,6 +168,10 @@ type ValidationResult struct {
 	Warnings       []string `json:"warnings,omitempty"`
 	TablesAccessed []string `json:"tables_accessed,omitempty"`
 	OperationsUsed []string `json:"operations_used,omitempty"`
+	// ReadOnly is true when the statement is one SELECT that creates no table
+	// and modifies nothing through a CTE. It cannot see into function calls:
+	// `SELECT write_row()` is still a SELECT here.
+	ReadOnly bool `json:"readonly"`
 }
 
 // ValidateInput validates input parameters against a JSON schema
@@ -349,6 +353,9 @@ func (v *Validator) ValidateSQL(sql string, allowedTables, allowedSchemas []stri
 		result.OperationsUsed = append(result.OperationsUsed, operationType)
 	}
 
+	// Whether the statement can only read, for the @fluxbase:readonly check
+	result.ReadOnly = v.isReadOnlyStatement(stmt)
+
 	// Extract and validate tables
 	tables := v.extractTables(stmt)
 	result.TablesAccessed = tables
@@ -470,6 +477,39 @@ func (v *Validator) getOperationType(stmt *pg_query.Node) string {
 	default:
 		return "UNKNOWN"
 	}
+}
+
+// isReadOnlyStatement reports whether a parsed statement reads without
+// writing: one SELECT that creates no table and reaches no INSERT, UPDATE or
+// DELETE through a WITH clause.
+func (v *Validator) isReadOnlyStatement(stmt *pg_query.Node) bool {
+	sel := stmt.GetSelectStmt()
+	return sel != nil && isReadOnlySelect(sel)
+}
+
+// isReadOnlySelect walks a SELECT for the two ways it can still write. A nil
+// branch (no set operation, no CTE of that shape) has nothing to object to.
+func isReadOnlySelect(sel *pg_query.SelectStmt) bool {
+	if sel == nil {
+		return true
+	}
+	// SELECT ... INTO creates a table.
+	if sel.IntoClause != nil {
+		return false
+	}
+	for _, cte := range sel.GetWithClause().GetCtes() {
+		if !isReadOnlyQuery(cte.GetCommonTableExpr().GetCtequery()) {
+			return false
+		}
+	}
+	// The inputs of a set operation (UNION, INTERSECT, ...) are SELECTs too.
+	return isReadOnlySelect(sel.Larg) && isReadOnlySelect(sel.Rarg)
+}
+
+// isReadOnlyQuery reports whether a CTE body only reads. A CTE is a query of
+// its own, so it can be `DELETE ... RETURNING` as well as a SELECT.
+func isReadOnlyQuery(node *pg_query.Node) bool {
+	return node.GetSelectStmt() != nil && isReadOnlySelect(node.GetSelectStmt())
 }
 
 // extractTables extracts table names from a parsed statement

@@ -461,11 +461,25 @@ type FunctionConfig struct {
 	AllowedDomains       *string
 }
 
+// SourceDeclaresReadOnly reports whether a function's source declares
+// @fluxbase:readonly: the author's promise that invoking it never changes
+// data. A chatbot that asks before a write (AI confirm-actions) skips the
+// question for such a call.
+//
+// The declaration is read from the stored source (original_code), so every
+// sync path carries it. Unlike an RPC's it cannot be checked against the
+// code: what a function does is up to it, so the promise is the author's to keep.
+func SourceDeclaresReadOnly(code string) bool {
+	value, declared := loader.ParseAnnotations(code, []string{"//", "/*"})["readonly"]
+	return declared && (value == "" || strings.EqualFold(value, "true"))
+}
+
 // ParseFunctionConfig parses special @fluxbase directives from function code comments
 // Supported directives:
 //   - // @fluxbase:allow-unauthenticated - Allows function invocation without authentication
 //   - // @fluxbase:public [true|false] - Controls whether function is publicly listed (default: true)
 //   - // @fluxbase:disable-execution-logs [true|false] - Disables execution log creation (default: false)
+//   - // @fluxbase:readonly [true|false] - Declares that the function never changes data (read by SourceDeclaresReadOnly)
 //   - // @fluxbase:cors-origins <origins> - Comma-separated list of allowed origins
 //   - // @fluxbase:cors-methods <methods> - Comma-separated list of allowed HTTP methods
 //   - // @fluxbase:cors-headers <headers> - Comma-separated list of allowed headers

@@ -641,3 +641,34 @@ func TestValidator_ValidateSQL_DollarQuotedLiteral(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, parsed.Stmts, 1)
 }
+
+// TestValidateSQL_ReadOnly covers the ReadOnly verdict: a statement is only a
+// read when it is a SELECT that creates no table and modifies nothing through
+// a CTE.
+func TestValidateSQL_ReadOnly(t *testing.T) {
+	v := NewValidator()
+
+	cases := []struct {
+		name     string
+		sql      string
+		readOnly bool
+	}{
+		{"plain select", "SELECT id FROM visits WHERE user_id = $user_id", true},
+		{"select through a read-only cte", "WITH recent AS (SELECT * FROM visits) SELECT count(*) FROM recent", true},
+		{"union of two selects", "SELECT id FROM visits UNION ALL SELECT id FROM trips", true},
+		{"select into a new table", "SELECT * INTO visits_archive FROM visits", false},
+		{"data-modifying cte", "WITH removed AS (DELETE FROM visits WHERE id = $id RETURNING *) SELECT * FROM removed", false},
+		{"update inside a nested cte", "WITH a AS (WITH b AS (UPDATE visits SET name = $name RETURNING *) SELECT * FROM b) SELECT * FROM a", false},
+		{"insert", "INSERT INTO visits (name) VALUES ($name)", false},
+		{"update", "UPDATE visits SET name = $name WHERE id = $id", false},
+		{"delete", "DELETE FROM visits WHERE id = $id", false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := v.ValidateSQL(tc.sql, nil, nil)
+			require.True(t, result.Valid, "the case must parse and pass the existing checks: %v", result.Errors)
+			assert.Equal(t, tc.readOnly, result.ReadOnly)
+		})
+	}
+}

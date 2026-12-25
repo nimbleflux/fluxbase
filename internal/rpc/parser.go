@@ -24,6 +24,7 @@ var (
 	disableExecutionLogsPattern = regexp.MustCompile(`(?m)^--\s*@fluxbase:disable-execution-logs(?:\s+(true|false))?$`)
 	versionPattern              = regexp.MustCompile(`(?m)^--\s*@fluxbase:version\s+(.+)$`)
 	schedulePattern             = regexp.MustCompile(`(?m)^--\s*@fluxbase:schedule\s+(.+)$`)
+	readonlyPattern             = regexp.MustCompile(`(?m)^--\s*@fluxbase:readonly(?:\s+(true|false))?$`)
 )
 
 // ParseAnnotations parses annotations from SQL code and returns the annotations and cleaned SQL query
@@ -139,6 +140,11 @@ func ParseAnnotations(code string) (*Annotations, string, error) {
 		if schedule != "" {
 			annotations.Schedule = &schedule
 		}
+	}
+
+	// Parse readonly flag: the author declares the procedure never changes data
+	if matches := readonlyPattern.FindStringSubmatch(code); matches != nil {
+		annotations.ReadOnly = len(matches) <= 1 || matches[1] == "" || strings.EqualFold(matches[1], "true")
 	}
 
 	// Extract SQL query (everything that's not an annotation line)

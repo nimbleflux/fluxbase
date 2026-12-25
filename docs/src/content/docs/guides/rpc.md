@@ -66,6 +66,38 @@ OFFSET COALESCE($offset, 0);
 | `@fluxbase:version`            | Procedure version number                                  | `1`      |
 | `@fluxbase:schedule`           | Cron expression to execute on a schedule (e.g. `0 * * * *`) | None  |
 | `@fluxbase:disable-execution-logs` | Disable verbose step-by-step execution logging       | `false`  |
+| `@fluxbase:readonly`           | Declare the procedure never changes data (see below)      | `false`  |
+
+### Read-only procedures
+
+`-- @fluxbase:readonly` declares that the procedure never changes data. It is
+the author's promise, and it is checked:
+
+- The sync refuses a procedure that declares it but carries a statement that
+  can write (an `INSERT`/`UPDATE`/`DELETE`, a data-modifying CTE, a
+  `SELECT ... INTO`). The executor refuses such a run too, so a stored
+  procedure can never drift past the check.
+- A chatbot with `@fluxbase:confirm-actions` (see
+  [AI Chatbots](/guides/ai-chatbots/#asking-before-writes)) skips its
+  confirmation question for `invoke_rpc` calls that target a declared
+  procedure — stored lookups are not worth a question on every turn.
+
+The check is a parse of the stored statement: it sees a `SELECT` that writes
+nothing, not what a called function does inside. `SELECT write_row()` is
+still a SELECT as far as the check is concerned, so only declare procedures
+whose statement is a plain read.
+
+```sql
+-- @fluxbase:description Visits for one trip, with category filters
+-- @fluxbase:require-role authenticated
+-- @fluxbase:input {"trip_id": "uuid", "category?": "text"}
+-- @fluxbase:allowed-tables my_trips, place_visits
+-- @fluxbase:readonly
+SELECT v.*
+FROM place_visits v
+JOIN my_trips t ON t.id = v.trip_id
+WHERE t.id = $trip_id;
+```
 
 ### Schema Types
 

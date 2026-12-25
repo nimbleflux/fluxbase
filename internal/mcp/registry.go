@@ -24,6 +24,18 @@ type ToolHandler interface {
 	Execute(ctx context.Context, args map[string]any, authCtx *AuthContext) (*ToolResult, error)
 }
 
+// ReadOnlyCallChecker is implemented by tools whose calls may or may not
+// change data depending on the arguments: invoking a stored procedure or an
+// edge function reads or writes according to the target. CallIsReadOnly
+// answers for one specific call. A tool that does not implement it is
+// treated as a write by callers that need a safe default.
+type ReadOnlyCallChecker interface {
+	// CallIsReadOnly reports whether this call is declared read-only by what
+	// it targets. An error means the answer is unknown; the caller then
+	// treats the call as a write.
+	CallIsReadOnly(ctx context.Context, args map[string]any, authCtx *AuthContext) (bool, error)
+}
+
 // ToolRegistry manages MCP tools
 type ToolRegistry struct {
 	tools map[string]ToolHandler

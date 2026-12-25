@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
@@ -390,6 +391,60 @@ func TestNewMCPToolExecutor(t *testing.T) {
 		executor := NewMCPToolExecutor(nil)
 		require.NotNil(t, executor)
 		assert.Nil(t, executor.toolRegistry)
+	})
+}
+
+// =============================================================================
+// CallIsReadOnly Tests
+// =============================================================================
+
+// answeringTool is a registry stand-in for a tool whose calls may or may not
+// write, the way invoke_rpc and invoke_function answer per target.
+type answeringTool struct {
+	fakeCustomTool
+	readOnly bool
+	err      error
+}
+
+func (f *answeringTool) CallIsReadOnly(context.Context, map[string]any, *mcp.AuthContext) (bool, error) {
+	return f.readOnly, f.err
+}
+
+// TestMCPToolExecutor_CallIsReadOnly covers the question the action agent
+// asks before requesting confirmation. Only a tool that vouches for the
+// specific call, and answers without error, makes it a read; everything else
+// is a write, so the safe default is unchanged for tools that cannot say.
+func TestMCPToolExecutor_CallIsReadOnly(t *testing.T) {
+	chatbot := &Chatbot{Name: "wayli", MCPTools: []string{"invoke_rpc"}}
+	args := map[string]any{"name": "get-trip-summary"}
+
+	t.Run("a tool vouching for the call", func(t *testing.T) {
+		registry := mcp.NewToolRegistry()
+		registry.Register(&answeringTool{fakeCustomTool: fakeCustomTool{name: "invoke_rpc"}, readOnly: true})
+		assert.True(t, NewMCPToolExecutor(registry).CallIsReadOnly(context.Background(), "invoke_rpc", args, nil, chatbot))
+	})
+
+	t.Run("a tool that says the call writes", func(t *testing.T) {
+		registry := mcp.NewToolRegistry()
+		registry.Register(&answeringTool{fakeCustomTool: fakeCustomTool{name: "invoke_rpc"}})
+		assert.False(t, NewMCPToolExecutor(registry).CallIsReadOnly(context.Background(), "invoke_rpc", args, nil, chatbot))
+	})
+
+	t.Run("an unknown answer is a write", func(t *testing.T) {
+		registry := mcp.NewToolRegistry()
+		registry.Register(&answeringTool{fakeCustomTool: fakeCustomTool{name: "invoke_rpc"}, readOnly: true, err: assert.AnError})
+		assert.False(t, NewMCPToolExecutor(registry).CallIsReadOnly(context.Background(), "invoke_rpc", args, nil, chatbot))
+	})
+
+	t.Run("a tool that cannot say is a write", func(t *testing.T) {
+		registry := mcp.NewToolRegistry()
+		registry.Register(&fakeCustomTool{name: "invoke_rpc"})
+		assert.False(t, NewMCPToolExecutor(registry).CallIsReadOnly(context.Background(), "invoke_rpc", args, nil, chatbot))
+	})
+
+	t.Run("a tool that is not registered, or no registry", func(t *testing.T) {
+		assert.False(t, NewMCPToolExecutor(mcp.NewToolRegistry()).CallIsReadOnly(context.Background(), "invoke_rpc", args, nil, chatbot))
+		assert.False(t, NewMCPToolExecutor(nil).CallIsReadOnly(context.Background(), "invoke_rpc", args, nil, chatbot))
 	})
 }
 
