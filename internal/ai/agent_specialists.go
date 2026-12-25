@@ -307,8 +307,11 @@ func (a *ActionAgent) executeActionTool(ctx context.Context, tc ToolCall, chatbo
 
 	// Chatbots that opted in (@fluxbase:confirm-actions) wait for the
 	// user's answer before a write runs. A turn with no one to ask refuses
-	// the tool rather than executing it silently.
-	if chatbot.ConfirmActions {
+	// the tool rather than executing it silently. A call the target declares
+	// read-only (@fluxbase:readonly on the invoked procedure or function)
+	// never asks: those are the stored lookups a read-heavy chatbot runs on
+	// every turn, and a question on each would make the opt-in unusable.
+	if chatbot.ConfirmActions && !a.deps.MCPExecutor.CallIsReadOnly(ctx, tc.Function.Name, args, a.deps.ChatCtx, chatbot) {
 		decision := ConfirmationDecision{Reason: "no handler"}
 		if a.deps.Confirmer != nil {
 			decision = a.deps.Confirmer(ctx, ConfirmationRequest{

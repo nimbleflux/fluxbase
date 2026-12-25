@@ -107,6 +107,45 @@ func (e *MCPToolExecutor) ExecuteTool(
 	}, nil
 }
 
+// CallIsReadOnly reports whether the tool that would run this call declares
+// it read-only (see mcp.ReadOnlyCallChecker). The action agent asks this
+// before requesting a user's confirmation. Only a clear answer counts: a
+// tool that cannot say, an unknown tool and a failed lookup are all writes.
+func (e *MCPToolExecutor) CallIsReadOnly(
+	ctx context.Context,
+	toolName string,
+	args map[string]any,
+	chatCtx *ChatContext,
+	chatbot *Chatbot,
+) bool {
+	if e.toolRegistry == nil {
+		return false
+	}
+
+	// Resolve the name the way ExecuteTool does (aliases such as
+	// vector_search -> search_vectors), so the answer is about the tool that
+	// would actually run.
+	registryToolName := toolName
+	if info, exists := MCPToolInfoMap[toolName]; exists && info.Name != toolName {
+		registryToolName = info.Name
+	}
+	tool := e.toolRegistry.GetTool(registryToolName)
+	checker, ok := tool.(mcp.ReadOnlyCallChecker)
+	if !ok {
+		return false
+	}
+
+	readOnly, err := checker.CallIsReadOnly(ctx, args, ChatbotAuthContext(chatCtx, chatbot))
+	if err != nil {
+		log.Debug().
+			Str("tool", toolName).
+			Err(err).
+			Msg("Could not tell whether an MCP tool call is read-only; treating it as a write")
+		return false
+	}
+	return readOnly
+}
+
 // ExecuteVectorSearch executes a vector search on a table with embeddings
 // This is called when query_table has a vector_search parameter
 func (e *MCPToolExecutor) ExecuteVectorSearch(

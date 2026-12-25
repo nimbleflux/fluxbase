@@ -1097,6 +1097,31 @@ async function handler(req) {
 }
 ```
 
+### Read-Only Annotation
+
+**`@fluxbase:readonly`** - Declare that invoking the function never changes data:
+
+```typescript
+/**
+ * Place discovery via Pelias
+ *
+ * @fluxbase:allow-net
+ * @fluxbase:readonly
+ */
+async function handler(req) {
+  // Reads only — a geocoder lookup, a search, a fetch
+  return { status: 200, body: JSON.stringify({ places: [] }) };
+}
+```
+
+The declaration is the author's promise; a function can do anything, so
+Fluxbase cannot check it the way it checks an RPC's SQL statement. It is read
+from the stored source (so every sync path carries it), and it matters to AI
+chatbots: with `@fluxbase:confirm-actions` (see
+[AI Chatbots](/guides/ai-chatbots/#asking-before-writes)), an
+`invoke_function` call targeting a declared function runs without asking the
+user. Only declare functions whose handler truly only reads.
+
 ### CORS Annotations
 
 Configure Cross-Origin Resource Sharing (CORS) per function. If not specified, functions use the global `FLUXBASE_CORS_*` environment variables.

@@ -86,11 +86,15 @@ type AgentDeps struct {
 	// Agents should respect ctx.Done() — that's the primary signal.
 }
 
-// MCPExecutor is the surface the action agent uses: running one tool and
-// listing the ones a chatbot may call. *MCPToolExecutor implements it.
+// MCPExecutor is the surface the action agent uses: running one tool,
+// asking whether a call writes, and listing the ones a chatbot may call.
+// *MCPToolExecutor implements it.
 type MCPExecutor interface {
 	ExecuteTool(ctx context.Context, toolName string, args map[string]any, chatCtx *ChatContext, chatbot *Chatbot) (*ExecuteToolResult, error)
 	GetAvailableTools(chatbot *Chatbot) []ToolDefinition
+	// CallIsReadOnly reports whether the tool that would run this call
+	// declares it read-only. Anything else is a write.
+	CallIsReadOnly(ctx context.Context, toolName string, args map[string]any, chatCtx *ChatContext, chatbot *Chatbot) bool
 }
 
 var _ MCPExecutor = (*MCPToolExecutor)(nil)

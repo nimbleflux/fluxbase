@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -48,6 +49,26 @@ type Procedure struct {
 	CreatedBy *string   `json:"created_by,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// IsReadOnly reports whether the procedure's source declares @fluxbase:readonly:
+// the author's promise that it never changes data. A chatbot that asks before a
+// write skips the question for such a call.
+//
+// The declaration is read from the stored source rather than kept in a column,
+// so every sync path carries it without extra bookkeeping. It is not taken on
+// trust alone: the executor refuses a declared procedure whose statement can
+// write (Validator.ValidateSQL reports that as ReadOnly).
+func (p *Procedure) IsReadOnly() bool {
+	if p == nil {
+		return false
+	}
+	code := p.OriginalCode
+	if strings.TrimSpace(code) == "" {
+		code = p.SQLQuery
+	}
+	annotations, _, err := ParseAnnotations(code)
+	return err == nil && annotations.ReadOnly
 }
 
 // ProcedureSummary is a lightweight version for listings
@@ -163,6 +184,7 @@ type Annotations struct {
 	DisableExecutionLogs bool              `json:"disable_execution_logs,omitempty"`
 	Version              int               `json:"version,omitempty"`
 	Schedule             *string           `json:"schedule,omitempty"`
+	ReadOnly             bool              `json:"readonly,omitempty"`
 }
 
 // ProcedureSpec is used for syncing procedures from filesystem or SDK

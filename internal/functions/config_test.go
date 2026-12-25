@@ -678,3 +678,27 @@ func boolPtr(b bool) *bool {
 func intPtr(i int) *int {
 	return &i
 }
+
+// TestSourceDeclaresReadOnly covers @fluxbase:readonly on an edge function:
+// the author's promise that invoking it never changes data, which lets a
+// chatbot that asks before a write skip the question for the call.
+func TestSourceDeclaresReadOnly(t *testing.T) {
+	body := "\nasync function handler(req) { return { status: 200 }; }\n"
+
+	t.Run("the flag alone", func(t *testing.T) {
+		assert.True(t, SourceDeclaresReadOnly("/**\n * List places near a point.\n * @fluxbase:readonly\n */"+body))
+	})
+
+	t.Run("line comment and explicit value", func(t *testing.T) {
+		assert.True(t, SourceDeclaresReadOnly("// @fluxbase:readonly true"+body))
+		assert.False(t, SourceDeclaresReadOnly("// @fluxbase:readonly false"+body))
+	})
+
+	t.Run("absent", func(t *testing.T) {
+		assert.False(t, SourceDeclaresReadOnly("/**\n * @fluxbase:allow-net\n */"+body))
+	})
+
+	t.Run("the word inside the code is not a declaration", func(t *testing.T) {
+		assert.False(t, SourceDeclaresReadOnly("const note = '// @fluxbase:readonly';"+body))
+	})
+}

@@ -10,9 +10,11 @@ import (
 )
 
 // confirmingToolExecutor is an MCP executor stand-in that records whether a
-// tool ran. The real one needs a registry and a database.
+// tool ran. The real one needs a registry and a database. readOnly names the
+// calls the stand-in vouches for as reads.
 type confirmingToolExecutor struct {
-	ran []string
+	ran      []string
+	readOnly map[string]bool
 }
 
 func (e *confirmingToolExecutor) ExecuteTool(_ context.Context, name string, _ map[string]any, _ *ChatContext, _ *Chatbot) (*ExecuteToolResult, error) {
@@ -22,6 +24,10 @@ func (e *confirmingToolExecutor) ExecuteTool(_ context.Context, name string, _ m
 
 func (e *confirmingToolExecutor) GetAvailableTools(*Chatbot) []ToolDefinition {
 	return []ToolDefinition{{Name: "invoke_rpc", Description: "Run a stored procedure"}}
+}
+
+func (e *confirmingToolExecutor) CallIsReadOnly(_ context.Context, name string, _ map[string]any, _ *ChatContext, _ *Chatbot) bool {
+	return e.readOnly[name]
 }
 
 // actionCall builds the action agent's tool loop input: one call to a write
@@ -140,6 +146,23 @@ func TestActionAgent_ConfirmationGate(t *testing.T) {
 
 		require.NoError(t, agent.Run(context.Background(), state))
 		assert.Empty(t, executor.ran, "a confirmable tool never runs without someone to ask")
+	})
+
+	t.Run("a call declared read-only runs without a question", func(t *testing.T) {
+		// A chatbot that reads through invoke_rpc (stored lookups, a geocoder
+		// behind invoke_function) stays usable with the opt-in: the reads the
+		// target declares with @fluxbase:readonly are not worth a question.
+		executor := &confirmingToolExecutor{readOnly: map[string]bool{"invoke_rpc": true}}
+		provider := actionCall(t, `{"name":"get-trip-summary","params":{"trip_id":"11111111-1111-4111-8111-111111111111"}}`)
+		agent := NewActionAgent(&AgentDeps{
+			Chatbot: actionChatbot(true), Provider: provider,
+			MCPExecutor: executor, // no Confirmer: asking would refuse the call
+		})
+		state := NewState()
+		state.SetUserMessage("Summarize my Berlin trip")
+
+		require.NoError(t, agent.Run(context.Background(), state))
+		assert.Equal(t, []string{"invoke_rpc"}, executor.ran, "the read runs unasked")
 	})
 }
 

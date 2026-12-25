@@ -1,12 +1,15 @@
 package tools
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/nimbleflux/fluxbase/internal/functions"
 	"github.com/nimbleflux/fluxbase/internal/mcp"
+	"github.com/nimbleflux/fluxbase/internal/rpc"
 )
 
 // =============================================================================
@@ -237,3 +240,167 @@ func TestInvokeFunctionTool_HTTPMethodEnum(t *testing.T) {
 		assert.Len(t, enumVals, 5)
 	})
 }
+
+// =============================================================================
+// ReadOnlyCallChecker Tests
+// =============================================================================
+
+// fakeProcedureStore is a procedureLookup stand-in so the read-only question
+// can be answered without a database. A nil map entry means "not found".
+type fakeProcedureStore struct {
+	procs map[string]*rpc.Procedure
+	err   error
+}
+
+func (s *fakeProcedureStore) GetProcedureByName(_ context.Context, namespace, name string) (*rpc.Procedure, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.procs[namespace+"/"+name], nil
+}
+
+func (s *fakeProcedureStore) GetProcedureByNameAnyNamespace(_ context.Context, name string) (*rpc.Procedure, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.procs["/"+name], nil
+}
+
+var _ procedureLookup = (*fakeProcedureStore)(nil)
+
+// fakeFunctionStore is a functionLookup stand-in. A nil map entry means "not found".
+type fakeFunctionStore struct {
+	fns map[string]*functions.EdgeFunction
+	err error
+}
+
+func (s *fakeFunctionStore) GetFunctionByNamespace(_ context.Context, name, namespace string) (*functions.EdgeFunction, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.fns[namespace+"/"+name], nil
+}
+
+func (s *fakeFunctionStore) GetFunction(_ context.Context, name string) (*functions.EdgeFunction, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.fns["/"+name], nil
+}
+
+var _ functionLookup = (*fakeFunctionStore)(nil)
+
+func TestInvokeRPCTool_CallIsReadOnly(t *testing.T) {
+	readonly := &rpc.Procedure{
+		OriginalCode: "-- @fluxbase:readonly\nSELECT * FROM visits;",
+		SQLQuery:     "SELECT * FROM visits;",
+	}
+	writer := &rpc.Procedure{
+		OriginalCode: "-- @fluxbase:readonly\nDELETE FROM visits;",
+		SQLQuery:     "DELETE FROM visits;",
+	}
+
+	t.Run("declared procedure", func(t *testing.T) {
+		tool := NewInvokeRPCTool(nil, nil)
+		tool.storage = &fakeProcedureStore{procs: map[string]*rpc.Procedure{"wayli/get-trip-summary": readonly}}
+
+		readOnly, err := tool.CallIsReadOnly(context.Background(),
+			map[string]any{"name": "get-trip-summary", "namespace": "wayli"}, nil)
+		require.NoError(t, err)
+		assert.True(t, readOnly)
+	})
+
+	t.Run("mislabelled procedure is not vouched for", func(t *testing.T) {
+		// The executor refuses the run; the caller must still treat the call
+		// as a write and ask.
+		tool := NewInvokeRPCTool(nil, nil)
+		tool.storage = &fakeProcedureStore{procs: map[string]*rpc.Procedure{"/add-visit": writer}}
+
+		readOnly, err := tool.CallIsReadOnly(context.Background(), map[string]any{"name": "add-visit"}, nil)
+		require.NoError(t, err)
+		assert.False(t, readOnly)
+	})
+
+	t.Run("procedure without the declaration", func(t *testing.T) {
+		tool := NewInvokeRPCTool(nil, nil)
+		tool.storage = &fakeProcedureStore{procs: map[string]*rpc.Procedure{
+			"/add-visit": {OriginalCode: "INSERT INTO visits (name) VALUES ($name);"},
+		}}
+
+		readOnly, err := tool.CallIsReadOnly(context.Background(), map[string]any{"name": "add-visit"}, nil)
+		require.NoError(t, err)
+		assert.False(t, readOnly)
+	})
+
+	t.Run("unknown procedure and lookup failure are writes", func(t *testing.T) {
+		tool := NewInvokeRPCTool(nil, nil)
+		tool.storage = &fakeProcedureStore{procs: map[string]*rpc.Procedure{}}
+		readOnly, err := tool.CallIsReadOnly(context.Background(), map[string]any{"name": "nope"}, nil)
+		require.NoError(t, err)
+		assert.False(t, readOnly)
+
+		tool.storage = &fakeProcedureStore{err: assert.AnError}
+		_, err = tool.CallIsReadOnly(context.Background(), map[string]any{"name": "x"}, nil)
+		require.Error(t, err)
+	})
+
+	t.Run("no procedure name in the args", func(t *testing.T) {
+		tool := NewInvokeRPCTool(nil, nil)
+		_, err := tool.CallIsReadOnly(context.Background(), map[string]any{}, nil)
+		require.Error(t, err)
+	})
+
+	t.Run("no store", func(t *testing.T) {
+		tool := NewInvokeRPCTool(nil, nil)
+		tool.storage = nil // the constructor wraps the typed nil; clear it
+		readOnly, err := tool.CallIsReadOnly(context.Background(), map[string]any{"name": "x"}, nil)
+		require.Error(t, err)
+		assert.False(t, readOnly)
+	})
+}
+
+func TestInvokeFunctionTool_CallIsReadOnly(t *testing.T) {
+	readonlyFn := &functions.EdgeFunction{OriginalCode: ptr("// @fluxbase:readonly\nexport default handler;")}
+	normalFn := &functions.EdgeFunction{OriginalCode: ptr("export default handler;")}
+
+	t.Run("declared function", func(t *testing.T) {
+		tool := NewInvokeFunctionTool(nil, nil, "", "")
+		tool.storage = &fakeFunctionStore{fns: map[string]*functions.EdgeFunction{"wayli/discover-places": readonlyFn}}
+
+		readOnly, err := tool.CallIsReadOnly(context.Background(),
+			map[string]any{"name": "discover-places", "namespace": "wayli"}, nil)
+		require.NoError(t, err)
+		assert.True(t, readOnly)
+	})
+
+	t.Run("function without the declaration", func(t *testing.T) {
+		tool := NewInvokeFunctionTool(nil, nil, "", "")
+		tool.storage = &fakeFunctionStore{fns: map[string]*functions.EdgeFunction{"/delete-rows": normalFn}}
+
+		readOnly, err := tool.CallIsReadOnly(context.Background(), map[string]any{"name": "delete-rows"}, nil)
+		require.NoError(t, err)
+		assert.False(t, readOnly)
+	})
+
+	t.Run("unknown function and no store are writes", func(t *testing.T) {
+		tool := NewInvokeFunctionTool(nil, nil, "", "")
+		tool.storage = &fakeFunctionStore{fns: map[string]*functions.EdgeFunction{}}
+		readOnly, err := tool.CallIsReadOnly(context.Background(), map[string]any{"name": "nope"}, nil)
+		require.NoError(t, err)
+		assert.False(t, readOnly)
+
+		tool2 := NewInvokeFunctionTool(nil, nil, "", "")
+		tool2.storage = nil // the constructor wraps the typed nil; clear it
+		_, err = tool2.CallIsReadOnly(context.Background(), map[string]any{"name": "x"}, nil)
+		require.Error(t, err)
+	})
+
+	t.Run("no function name in the args", func(t *testing.T) {
+		tool := NewInvokeFunctionTool(nil, nil, "", "")
+		_, err := tool.CallIsReadOnly(context.Background(), map[string]any{}, nil)
+		require.Error(t, err)
+	})
+}
+
+// ptr is a small helper for building fixtures with pointer fields.
+func ptr[T any](v T) *T { return &v }

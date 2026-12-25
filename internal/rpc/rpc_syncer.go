@@ -67,6 +67,12 @@ func (s *rpcSyncer) Preprocess(ctx context.Context, item procedureSyncItem) erro
 	if !validationResult.Valid {
 		return fmt.Errorf("SQL validation failed: %v", validationResult.Errors)
 	}
+	// The check the executor makes, at deploy time: a procedure that declares
+	// @fluxbase:readonly is exempt from the chatbot's write confirmation, so a
+	// declaration on a statement that can write is refused where it is made.
+	if proc.IsReadOnly() && !validationResult.ReadOnly {
+		return fmt.Errorf("procedure declares @fluxbase:readonly but its statement can write data")
+	}
 	return nil
 }
 
