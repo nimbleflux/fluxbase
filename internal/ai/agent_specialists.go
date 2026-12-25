@@ -311,20 +311,19 @@ func (a *ActionAgent) executeActionTool(ctx context.Context, tc ToolCall, chatbo
 	// read-only (@fluxbase:readonly on the invoked procedure or function)
 	// never asks: those are the stored lookups a read-heavy chatbot runs on
 	// every turn, and a question on each would make the opt-in unusable.
-	if chatbot.ConfirmActions && !a.deps.MCPExecutor.CallIsReadOnly(ctx, tc.Function.Name, args, a.deps.ChatCtx, chatbot) {
-		decision := ConfirmationDecision{Reason: "no handler"}
-		if a.deps.Confirmer != nil {
-			decision = a.deps.Confirmer(ctx, ConfirmationRequest{
-				ConversationID: a.deps.ConversationID,
-				Agent:          "action",
-				ToolName:       tc.Function.Name,
-				ToolArgs:       json.RawMessage(tc.Function.Arguments),
-				Reason:         reason,
-			})
-		}
-		if !decision.Approved {
-			return fmt.Sprintf("The user did not approve this action (%s). It was not performed; do not retry it. Tell the user the action was not carried out.",
-				decision.Reason)
+	// The gate itself (gateWriteCall) is shared with the legacy ReAct loop;
+	// the read-only lookup is only paid once the chatbot opted in.
+	if chatbot.ConfirmActions {
+		readOnly := a.deps.MCPExecutor.CallIsReadOnly(ctx, tc.Function.Name, args, a.deps.ChatCtx, chatbot)
+		refusal, allowed := gateWriteCall(ctx, chatbot, readOnly, a.deps.Confirmer, ConfirmationRequest{
+			ConversationID: a.deps.ConversationID,
+			Agent:          "action",
+			ToolName:       tc.Function.Name,
+			ToolArgs:       json.RawMessage(tc.Function.Arguments),
+			Reason:         reason,
+		})
+		if !allowed {
+			return refusal
 		}
 	}
 

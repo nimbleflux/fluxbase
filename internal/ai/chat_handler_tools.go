@@ -12,25 +12,28 @@ import (
 // executeToolCall executes a tool call and returns:
 // - the result as a string for the AI
 // - the QueryResult for persistence (nil if query failed or not a SQL query)
-func (h *ChatHandler) executeToolCall(ctx context.Context, chatCtx *ChatContext, conversationID string, chatbot *Chatbot, toolCall *ToolCall, userID string, userMessage string) (string, *QueryResult) {
+//
+// reason is the assistant text that accompanied the tool call; it is what the
+// confirmation gate shows the user when the chatbot opted in.
+func (h *ChatHandler) executeToolCall(ctx context.Context, chatCtx *ChatContext, conversationID string, chatbot *Chatbot, toolCall *ToolCall, userID string, userMessage, reason string) (string, *QueryResult) {
 	toolName := toolCall.Function.Name
 
 	// Check if this is an MCP tool
 	if chatbot.HasMCPTools() && h.mcpExecutor != nil && IsToolAllowed(toolName, chatbot.MCPTools) {
-		return h.executeMCPTool(ctx, chatCtx, conversationID, chatbot, toolCall)
+		return h.executeMCPTool(ctx, chatCtx, conversationID, chatbot, toolCall, reason)
 	}
 
 	// Dispatch based on tool name for legacy tools
 	switch toolName {
 	case "execute_sql":
-		return h.executeSQLTool(ctx, chatCtx, conversationID, chatbot, toolCall, userID, userMessage)
+		return h.executeSQLTool(ctx, chatCtx, conversationID, chatbot, toolCall, userID, userMessage, reason)
 	default:
 		return fmt.Sprintf("Error: Unknown tool '%s'", toolName), nil
 	}
 }
 
 // executeSQLTool handles the execute_sql tool call
-func (h *ChatHandler) executeSQLTool(ctx context.Context, chatCtx *ChatContext, conversationID string, chatbot *Chatbot, toolCall *ToolCall, userID string, userMessage string) (string, *QueryResult) {
+func (h *ChatHandler) executeSQLTool(ctx context.Context, chatCtx *ChatContext, conversationID string, chatbot *Chatbot, toolCall *ToolCall, userID string, userMessage, reason string) (string, *QueryResult) {
 	// Parse arguments
 	var args struct {
 		SQL         string `json:"sql"`
@@ -40,6 +43,15 @@ func (h *ChatHandler) executeSQLTool(ctx context.Context, chatCtx *ChatContext, 
 	if err := json.Unmarshal([]byte(toolCall.Function.Arguments), &args); err != nil {
 		log.Error().Err(err).Str("args", toolCall.Function.Arguments).Msg("Failed to parse SQL tool call arguments")
 		return fmt.Sprintf("Error: Failed to parse tool arguments: %v", err), nil
+	}
+
+	// Confirmation gate (@fluxbase:confirm-actions): a chatbot whose allowed
+	// operations include writes is asked about its actual writes; a
+	// read-only statement never asks.
+	if refusal, allowed := h.confirmToolCall(ctx, chatCtx, conversationID, chatbot, toolCall.Function.Name, toolCall.Function.Arguments, reason, func() bool {
+		return StatementIsReadOnly(args.SQL)
+	}); !allowed {
+		return refusal, nil
 	}
 
 	// Intent validation (before execution)
@@ -165,7 +177,7 @@ func (h *ChatHandler) executeSQLTool(ctx context.Context, chatCtx *ChatContext, 
 }
 
 // executeMCPTool handles MCP tool execution for chatbots with MCP tools configured
-func (h *ChatHandler) executeMCPTool(ctx context.Context, chatCtx *ChatContext, conversationID string, chatbot *Chatbot, toolCall *ToolCall) (string, *QueryResult) {
+func (h *ChatHandler) executeMCPTool(ctx context.Context, chatCtx *ChatContext, conversationID string, chatbot *Chatbot, toolCall *ToolCall, reason string) (string, *QueryResult) {
 	toolName := toolCall.Function.Name
 
 	// Parse tool arguments
@@ -173,6 +185,18 @@ func (h *ChatHandler) executeMCPTool(ctx context.Context, chatCtx *ChatContext, 
 	if err := json.Unmarshal([]byte(toolCall.Function.Arguments), &args); err != nil {
 		log.Error().Err(err).Str("tool", toolName).Str("args", toolCall.Function.Arguments).Msg("Failed to parse MCP tool arguments")
 		return fmt.Sprintf("Error: Failed to parse tool arguments: %v", err), nil
+	}
+
+	// Confirmation gate (@fluxbase:confirm-actions). This loop is where a
+	// supervisor chatbot lands after a graph error, and where
+	// react/strict/none chatbots run outright — without the gate here, the
+	// opt-in would hold on the supervisor path and be bypassed on this one.
+	// Read-only calls (declared procedures/functions, read statements) never
+	// ask; anything else waits for the user's answer.
+	if refusal, allowed := h.confirmToolCall(ctx, chatCtx, conversationID, chatbot, toolName, toolCall.Function.Arguments, reason, func() bool {
+		return h.mcpExecutor.CallIsReadOnly(ctx, toolName, args, chatCtx, chatbot)
+	}); !allowed {
+		return refusal, nil
 	}
 
 	// Send progress to client
