@@ -8,12 +8,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	pg_query "github.com/pganalyze/pg_query_go/v6"
 	"github.com/rs/zerolog/log"
 
 	"github.com/nimbleflux/fluxbase/internal/ai"
 	"github.com/nimbleflux/fluxbase/internal/database"
 	"github.com/nimbleflux/fluxbase/internal/mcp"
 	"github.com/nimbleflux/fluxbase/internal/middleware"
+	"github.com/nimbleflux/fluxbase/internal/rpc"
 )
 
 const (
@@ -73,6 +75,28 @@ func (t *ExecuteSQLTool) InputSchema() map[string]any {
 
 func (t *ExecuteSQLTool) RequiredScopes() []string {
 	return []string{mcp.ScopeExecuteSQL}
+}
+
+// CallIsReadOnly answers whether this SQL call can only read: one SELECT
+// that creates no table (SELECT ... INTO) and writes nothing through a CTE,
+// judged per statement the same way RPC procedures are
+// (rpc.IsStatementReadOnly). A chatbot whose allowed operations include
+// writes therefore still gets asked about its actual writes and never about
+// its reads. Unparseable or multi-statement input reports as a write —
+// execution would refuse it anyway.
+func (t *ExecuteSQLTool) CallIsReadOnly(ctx context.Context, args map[string]any, _ *mcp.AuthContext) (bool, error) {
+	sqlQuery, ok := args["sql"].(string)
+	if !ok || strings.TrimSpace(sqlQuery) == "" {
+		return false, fmt.Errorf("sql is required")
+	}
+	parsed, err := pg_query.Parse(sqlQuery)
+	if err != nil {
+		return false, fmt.Errorf("could not parse SQL: %w", err)
+	}
+	if len(parsed.Stmts) != 1 {
+		return false, fmt.Errorf("expected exactly one statement, got %d", len(parsed.Stmts))
+	}
+	return rpc.IsStatementReadOnly(parsed.Stmts[0].Stmt), nil
 }
 
 func (t *ExecuteSQLTool) Execute(ctx context.Context, args map[string]any, authCtx *mcp.AuthContext) (*mcp.ToolResult, error) {

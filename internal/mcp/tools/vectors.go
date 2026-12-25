@@ -131,6 +131,12 @@ func (t *SearchVectorsTool) RequiredScopes() []string {
 	return []string{mcp.ScopeReadVectors}
 }
 
+// CallIsReadOnly answers that every vector search reads: the tool only
+// queries embeddings (mcp.ReadOnlyCallChecker).
+func (t *SearchVectorsTool) CallIsReadOnly(ctx context.Context, args map[string]any, _ *mcp.AuthContext) (bool, error) {
+	return true, nil
+}
+
 func (t *SearchVectorsTool) Execute(ctx context.Context, args map[string]any, authCtx *mcp.AuthContext) (*mcp.ToolResult, error) {
 	if t.ragService == nil {
 		return &mcp.ToolResult{

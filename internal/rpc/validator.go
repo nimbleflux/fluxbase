@@ -483,6 +483,16 @@ func (v *Validator) getOperationType(stmt *pg_query.Node) string {
 // writing: one SELECT that creates no table and reaches no INSERT, UPDATE or
 // DELETE through a WITH clause.
 func (v *Validator) isReadOnlyStatement(stmt *pg_query.Node) bool {
+	return IsStatementReadOnly(stmt)
+}
+
+// IsStatementReadOnly reports whether a parsed statement reads without
+// writing: one SELECT that creates no table (SELECT ... INTO) and reaches no
+// INSERT, UPDATE or DELETE through a WITH clause. Shared with the MCP
+// execute_sql tool so both confirmation surfaces judge statements the same
+// way. It cannot see into function calls: a SELECT calling a side-effecting
+// function is still reported read-only.
+func IsStatementReadOnly(stmt *pg_query.Node) bool {
 	sel := stmt.GetSelectStmt()
 	return sel != nil && isReadOnlySelect(sel)
 }
