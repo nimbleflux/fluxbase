@@ -2,12 +2,15 @@ package ai
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/nimbleflux/fluxbase/internal/ai/eval"
@@ -20,36 +23,71 @@ import (
 // for one the page leaves out.
 var evalCorpora = []string{"permissive_routing.eval.json", "restrictive_routing.eval.json"}
 
-// loadEvalChatbot reads a corpus and builds the chatbot its cases run against:
-// web search on, and the page profiles the corpus carries.
-func loadEvalChatbot(t *testing.T, name string) (*eval.Corpus, *Chatbot) {
+// evalCorpusPaths resolves which corpora a run uses. FLUXBASE_EVAL_CORPUS,
+// a comma-separated list of corpus file paths, replaces the bundled ones —
+// so a project can keep its own corpus (its page profiles, its real
+// questions) in its own repo and run it through this harness before and
+// after a chatbot prompt change. Without the variable the bundled corpora
+// under eval/testdata are used.
+func evalCorpusPaths(t *testing.T) ([]string, error) {
 	t.Helper()
 
-	corpus, err := eval.LoadCorpus(filepath.Join("eval", "testdata", name))
-	require.NoError(t, err, "failed to load corpus %s", name)
-	require.NotEmpty(t, corpus.Cases, "corpus %s has no cases", name)
+	if v := os.Getenv("FLUXBASE_EVAL_CORPUS"); v != "" {
+		var paths []string
+		for _, p := range strings.Split(v, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				paths = append(paths, p)
+			}
+		}
+		if len(paths) == 0 {
+			return nil, fmt.Errorf("FLUXBASE_EVAL_CORPUS is set but names no corpus file")
+		}
+		for _, p := range paths {
+			if _, err := os.Stat(p); err != nil {
+				return nil, fmt.Errorf("FLUXBASE_EVAL_CORPUS names a corpus that does not exist: %s", p)
+			}
+		}
+		return paths, nil
+	}
+
+	bundled := make([]string, len(evalCorpora))
+	for i, name := range evalCorpora {
+		bundled[i] = filepath.Join("eval", "testdata", name)
+	}
+	return bundled, nil
+}
+
+// loadEvalChatbot reads a corpus and builds the chatbot its cases run against:
+// web search on, and the page profiles the corpus carries. The path is the
+// full corpus file path (see evalCorpusPaths).
+func loadEvalChatbot(t *testing.T, path string) (*eval.Corpus, *Chatbot) {
+	t.Helper()
+
+	corpus, err := eval.LoadCorpus(path)
+	require.NoError(t, err, "failed to load corpus %s", path)
+	require.NotEmpty(t, corpus.Cases, "corpus %s has no cases", path)
 
 	profiles, err := ParsePageProfilesJSON(string(corpus.PageProfiles))
-	require.NoError(t, err, "corpus %s: invalid page_profiles", name)
-	require.NotEmpty(t, profiles, "corpus %s must say which agents each page allows", name)
+	require.NoError(t, err, "corpus %s: invalid page_profiles", path)
+	require.NotEmpty(t, profiles, "corpus %s must say which agents each page allows", path)
 
 	// A case on a page the corpus does not define would run with no profile
 	// and nothing to filter, and pass for the wrong reason.
 	seen := map[string]bool{}
 	for _, c := range corpus.Cases {
-		require.False(t, seen[c.ID], "corpus %s: duplicate case id %q", name, c.ID)
+		require.False(t, seen[c.ID], "corpus %s: duplicate case id %q", path, c.ID)
 		seen[c.ID] = true
 		_, defined := profiles[c.PageContext]
 		require.True(t, defined, "corpus %s: case %q is on page %q, which page_profiles does not define",
-			name, c.ID, c.PageContext)
+			path, c.ID, c.PageContext)
 		for _, agent := range c.ExpectedRouteIncludes {
-			require.True(t, validAgentNames[agent], "corpus %s: case %q names unknown agent %q", name, c.ID, agent)
+			require.True(t, validAgentNames[agent], "corpus %s: case %q names unknown agent %q", path, c.ID, agent)
 		}
 		for _, agent := range c.ExpectedRouteExcludes {
-			require.True(t, validAgentNames[agent], "corpus %s: case %q names unknown agent %q", name, c.ID, agent)
+			require.True(t, validAgentNames[agent], "corpus %s: case %q names unknown agent %q", path, c.ID, agent)
 		}
 		for _, agent := range c.ExpectedDropped {
-			require.True(t, validAgentNames[agent], "corpus %s: case %q names unknown agent %q", name, c.ID, agent)
+			require.True(t, validAgentNames[agent], "corpus %s: case %q names unknown agent %q", path, c.ID, agent)
 		}
 	}
 
@@ -102,9 +140,11 @@ func runEvalCase(ctx context.Context, chatbot *Chatbot, provider Provider, c eva
 // through state. Whether the prompt makes a model choose well is measured by
 // the live mode below.
 func TestEvalRoutingCorpus_Deterministic(t *testing.T) {
-	for _, name := range evalCorpora {
-		t.Run(name, func(t *testing.T) {
-			corpus, chatbot := loadEvalChatbot(t, name)
+	paths, err := evalCorpusPaths(t)
+	require.NoError(t, err)
+	for _, path := range paths {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			corpus, chatbot := loadEvalChatbot(t, path)
 
 			var results []eval.Result
 			for _, c := range corpus.Cases {
@@ -125,7 +165,7 @@ func TestEvalRoutingCorpus_Deterministic(t *testing.T) {
 
 			t.Logf("\n%s", eval.SummaryReport(results))
 			if passed := eval.CountPassed(results); passed != len(results) {
-				t.Fatalf("%d/%d eval cases failed in %s", len(results)-passed, len(results), name)
+				t.Fatalf("%d/%d eval cases failed in %s", len(results)-passed, len(results), filepath.Base(path))
 			}
 		})
 	}
@@ -163,9 +203,11 @@ func TestEvalRoutingCorpus_Live(t *testing.T) {
 		require.NoError(t, err, "FLUXBASE_EVAL_MIN_PASS must be a fraction such as 0.8")
 	}
 
-	for _, name := range evalCorpora {
-		t.Run(name, func(t *testing.T) {
-			corpus, chatbot := loadEvalChatbot(t, name)
+	paths, err := evalCorpusPaths(t)
+	require.NoError(t, err)
+	for _, path := range paths {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			corpus, chatbot := loadEvalChatbot(t, path)
 			if model := os.Getenv("FLUXBASE_EVAL_MODEL"); model != "" {
 				chatbot.Model = model
 			}
@@ -192,14 +234,14 @@ func TestEvalRoutingCorpus_Live(t *testing.T) {
 			// A call that fails on every case is a configuration problem, not
 			// a model that routes badly. Report it as such.
 			if failedCalls == len(results) && firstErr != nil {
-				t.Fatalf("%s: no case got a plan from the model; first error: %v", name, firstErr)
+				t.Fatalf("%s: no case got a plan from the model; first error: %v", filepath.Base(path), firstErr)
 			}
 
 			passed, total := eval.CountPassed(results), len(results)
 			t.Logf("\n%s", eval.SummaryReport(results))
 			if rate := float64(passed) / float64(total); rate < minPass {
 				t.Fatalf("%s: %d/%d passed (%.0f%%), below FLUXBASE_EVAL_MIN_PASS=%.2f",
-					name, passed, total, rate*100, minPass)
+					filepath.Base(path), passed, total, rate*100, minPass)
 			}
 		})
 	}
@@ -222,4 +264,76 @@ func liveEvalProviderConfig() ProviderConfig {
 		Model:  os.Getenv("FLUXBASE_EVAL_MODEL"),
 		Config: config,
 	}
+}
+
+// TestEvalCorpusPaths covers corpus resolution: the bundled corpora when the
+// environment says nothing, and FLUXBASE_EVAL_CORPUS replacing them with
+// external paths so a project can run its own corpus through this harness.
+func TestEvalCorpusPaths(t *testing.T) {
+	t.Run("bundled corpora by default", func(t *testing.T) {
+		paths, err := evalCorpusPaths(t)
+		require.NoError(t, err)
+		require.Len(t, paths, len(evalCorpora))
+		for i, p := range paths {
+			require.FileExists(t, p)
+			assert.Equal(t, filepath.Join("eval", "testdata", evalCorpora[i]), p)
+		}
+	})
+
+	t.Run("the environment variable replaces them", func(t *testing.T) {
+		corpus := map[string]any{
+			"page_profiles": []map[string]any{
+				{"page": "plan", "agents": []string{"sql", "kb", "action", "web"}},
+			},
+			"cases": []map[string]any{
+				{
+					"id":                      "plan-page-keeps-web",
+					"message":                 "What is open near my hotel this weekend?",
+					"page_context":            "plan",
+					"expected_route_includes": []string{"sql"},
+				},
+			},
+		}
+		data, err := json.Marshal(corpus)
+		require.NoError(t, err)
+		path := filepath.Join(t.TempDir(), "wayli_routing.eval.json")
+		require.NoError(t, os.WriteFile(path, data, 0o644))
+
+		t.Setenv("FLUXBASE_EVAL_CORPUS", path)
+		paths, err := evalCorpusPaths(t)
+		require.NoError(t, err)
+		require.Equal(t, []string{path}, paths)
+
+		// The external corpus loads through the same validation as the
+		// bundled ones, and its case scores like any other.
+		loaded, chatbot := loadEvalChatbot(t, path)
+		require.Len(t, loaded.Cases, 1)
+		require.NotNil(t, chatbot.PageProfiles.Resolve("plan"))
+		result := eval.Score(loaded.Cases[0], []string{"sql"}, nil, false)
+		assert.True(t, result.Passed, "the external corpus scores: %s", result.Reason)
+	})
+
+	t.Run("a comma-separated list stays a list", func(t *testing.T) {
+		first := filepath.Join(t.TempDir(), "a.eval.json")
+		second := filepath.Join(t.TempDir(), "b.eval.json")
+		for _, p := range []string{first, second} {
+			require.NoError(t, os.WriteFile(p, []byte(`{}`), 0o644))
+		}
+		t.Setenv("FLUXBASE_EVAL_CORPUS", first+", "+second)
+		paths, err := evalCorpusPaths(t)
+		require.NoError(t, err)
+		assert.Equal(t, []string{first, second}, paths)
+	})
+
+	t.Run("a missing file is refused before the run starts", func(t *testing.T) {
+		t.Setenv("FLUXBASE_EVAL_CORPUS", filepath.Join(t.TempDir(), "gone.eval.json"))
+		_, err := evalCorpusPaths(t)
+		require.ErrorContains(t, err, "names a corpus that does not exist")
+	})
+
+	t.Run("set but empty of paths is refused", func(t *testing.T) {
+		t.Setenv("FLUXBASE_EVAL_CORPUS", " , ")
+		_, err := evalCorpusPaths(t)
+		require.ErrorContains(t, err, "names no corpus file")
+	})
 }

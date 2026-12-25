@@ -1384,6 +1384,8 @@ go test ./internal/ai/ -run TestEvalRoutingCorpus_Live -v
 
 To add a case, append it to the corpus that asks the question the case is about. Its `page_context` has to be one of the pages in that corpus's `page_profiles`.
 
+**Your own corpus.** `FLUXBASE_EVAL_CORPUS=/path/to/corpus.json` (comma-separated paths) replaces the bundled corpora with your own files, so a project can keep a corpus of its page profiles and real questions in its own repo and run it through this harness — the same validation and scoring apply. Bundled corpora are used when the variable is unset; a path that does not exist refuses the run before any model call.
+
 ## Next Steps
 
 - [Knowledge Bases & RAG](/guides/knowledge-bases) - Create knowledge bases for RAG-powered chatbots
