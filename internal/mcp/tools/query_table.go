@@ -159,6 +159,13 @@ func (t *QueryTableTool) RequiredScopes() []string {
 	return []string{mcp.ScopeReadTables}
 }
 
+// CallIsReadOnly answers that every query_table call reads: the tool only
+// ever runs SELECT-shaped access over tables the chatbot may read
+// (mcp.ReadOnlyCallChecker).
+func (t *QueryTableTool) CallIsReadOnly(ctx context.Context, args map[string]any, _ *mcp.AuthContext) (bool, error) {
+	return true, nil
+}
+
 func (t *QueryTableTool) Execute(ctx context.Context, args map[string]any, authCtx *mcp.AuthContext) (*mcp.ToolResult, error) {
 	// Parse arguments
 	tableName, ok := args["table"].(string)

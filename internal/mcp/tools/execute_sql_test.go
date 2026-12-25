@@ -336,3 +336,86 @@ func BenchmarkExecuteSQLTool_InputSchema(b *testing.B) {
 		tool.InputSchema()
 	}
 }
+
+// =============================================================================
+// CallIsReadOnly Tests (mcp.ReadOnlyCallChecker)
+// =============================================================================
+
+// TestExecuteSQLTool_CallIsReadOnly covers the statement-level answer the
+// confirmation gate relies on: plain reads and read-CTE reads are read-only,
+// everything that writes — directly, through a CTE, or by creating a table —
+// reports as a write, and unanswerable input errs (the caller then treats
+// the call as a write).
+func TestExecuteSQLTool_CallIsReadOnly(t *testing.T) {
+	tool := NewExecuteSQLTool(nil)
+
+	readOnly := func(t *testing.T, sql string) bool {
+		t.Helper()
+		answer, err := tool.CallIsReadOnly(t.Context(), map[string]any{"sql": sql}, nil)
+		require.NoError(t, err)
+		return answer
+	}
+
+	t.Run("plain select reads", func(t *testing.T) {
+		assert.True(t, readOnly(t, "SELECT id, name FROM users WHERE id = $1"))
+	})
+
+	t.Run("select union select reads", func(t *testing.T) {
+		assert.True(t, readOnly(t, "SELECT a FROM x UNION SELECT b FROM y"))
+	})
+
+	t.Run("select with reading cte reads", func(t *testing.T) {
+		assert.True(t, readOnly(t, "WITH recent AS (SELECT * FROM visits) SELECT count(*) FROM recent"))
+	})
+
+	t.Run("insert writes", func(t *testing.T) {
+		assert.False(t, readOnly(t, "INSERT INTO want_to_visit_places (name) VALUES ('Berlin')"))
+	})
+
+	t.Run("update writes", func(t *testing.T) {
+		assert.False(t, readOnly(t, "UPDATE trips SET title = 'x'"))
+	})
+
+	t.Run("delete writes", func(t *testing.T) {
+		assert.False(t, readOnly(t, "DELETE FROM trips"))
+	})
+
+	t.Run("select into writes", func(t *testing.T) {
+		assert.False(t, readOnly(t, "SELECT * INTO backup FROM trips"))
+	})
+
+	t.Run("writing cte writes", func(t *testing.T) {
+		assert.False(t, readOnly(t, "WITH del AS (DELETE FROM trips RETURNING id) SELECT count(*) FROM del"))
+	})
+
+	t.Run("missing sql errs", func(t *testing.T) {
+		_, err := tool.CallIsReadOnly(t.Context(), map[string]any{}, nil)
+		assert.Error(t, err)
+	})
+
+	t.Run("multiple statements err", func(t *testing.T) {
+		_, err := tool.CallIsReadOnly(t.Context(), map[string]any{"sql": "SELECT 1; SELECT 2"}, nil)
+		assert.Error(t, err)
+	})
+
+	t.Run("unparseable sql errs", func(t *testing.T) {
+		_, err := tool.CallIsReadOnly(t.Context(), map[string]any{"sql": "not sql{{"}, nil)
+		assert.Error(t, err)
+	})
+}
+
+// TestQueryTableTool_CallIsReadOnly: the tool only reads rows.
+func TestQueryTableTool_CallIsReadOnly(t *testing.T) {
+	tool := NewQueryTableTool(nil, nil)
+	answer, err := tool.CallIsReadOnly(t.Context(), map[string]any{"table": "trips"}, nil)
+	require.NoError(t, err)
+	assert.True(t, answer)
+}
+
+// TestSearchVectorsTool_CallIsReadOnly: the tool only queries embeddings.
+func TestSearchVectorsTool_CallIsReadOnly(t *testing.T) {
+	tool := NewSearchVectorsTool(nil)
+	answer, err := tool.CallIsReadOnly(t.Context(), map[string]any{"query": "harbor"}, nil)
+	require.NoError(t, err)
+	assert.True(t, answer)
+}

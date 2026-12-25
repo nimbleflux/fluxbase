@@ -365,13 +365,22 @@ told the action was not performed and must not retry it. See
 [ai-events](/guides/ai-events/) for the event shapes, and the admin test
 dialog, which renders the pending call with Approve/Decline buttons.
 
-**Read-only targets skip the question.** A chatbot that reads through the
-action agent — stored lookups via `invoke_rpc`, a geocoder behind
-`invoke_function` — would face a question on nearly every turn. Calls whose
-target declares `@fluxbase:readonly` (on the
-[procedure](/guides/rpc/#read-only-procedures) or the
-[function](/guides/edge-functions/#read-only-annotation)) run without asking;
-everything else still asks, including calls to targets without the
+**Read-only calls skip the question.** A chatbot that reads through the
+action agent — SQL lookups via `execute_sql`, stored lookups via
+`invoke_rpc`, a geocoder behind `invoke_function` — would face a question on
+nearly every turn. Three kinds of call run without asking:
+
+- `execute_sql` statements that can only read — one `SELECT` that creates no
+  table and writes nothing through a CTE, judged per statement the same way
+  RPC procedures are. A chatbot whose allowed operations include writes is
+  still asked about its actual writes.
+- `query_table` and `vector_search`, which only ever read rows and
+  embeddings.
+- Calls whose target declares `@fluxbase:readonly` (on the
+  [procedure](/guides/rpc/#read-only-procedures) or the
+  [function](/guides/edge-functions/#read-only-annotation)).
+
+Everything else still asks, including calls to targets without the
 declaration, so the safe default is unchanged. An RPC's declaration is
 checked against its statement at sync and at execution; a function's is the
 author's promise.
