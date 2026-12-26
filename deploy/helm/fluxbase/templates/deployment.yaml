@@ -920,6 +920,19 @@ spec:
             - name: FLUXBASE_AI_TAVILY_BASE_URL
               value: {{ .Values.config.ai.tavily_base_url | quote }}
             {{- end }}
+            # SearXNG Web Search (for Web Agent specialist)
+            {{- if .Values.config.ai.searxng_url }}
+            - name: FLUXBASE_AI_SEARXNG_URL
+              value: {{ .Values.config.ai.searxng_url | quote }}
+            {{- end }}
+            {{- if .Values.config.ai.searxng_language }}
+            - name: FLUXBASE_AI_SEARXNG_LANGUAGE
+              value: {{ .Values.config.ai.searxng_language | quote }}
+            {{- end }}
+            {{- if .Values.config.ai.web_search_provider }}
+            - name: FLUXBASE_AI_WEB_SEARCH_PROVIDER
+              value: {{ .Values.config.ai.web_search_provider | quote }}
+            {{- end }}
             # Embedding Configuration
             {{- if kindIs "bool" .Values.config.ai.embedding_enabled }}
             - name: FLUXBASE_AI_EMBEDDING_ENABLED

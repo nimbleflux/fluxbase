@@ -580,6 +580,11 @@ config:
     tavily_api_key: ""
     tavily_default_depth: ""
     tavily_base_url: ""
+    # SearXNG web search (self-hosted metasearch; no key)
+    searxng_url: ""
+    searxng_language: ""
+    # Picks the provider when both Tavily and SearXNG are configured: "tavily" or "searxng" (empty = Tavily)
+    web_search_provider: ""
     # Embeddings
     embedding_enabled: null
     embedding_provider: ""

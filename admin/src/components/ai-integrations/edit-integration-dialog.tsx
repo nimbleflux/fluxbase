@@ -24,10 +24,13 @@ interface EditIntegrationDialogProps {
 /**
  * EditIntegrationDialog — form for editing an existing tool integration.
  *
- * API key field shows "***masked***" placeholder when the integration
+ * Tavily: the API key field shows "***masked***" when the integration
  * already has a key. Leaving the field unchanged (or sending the mask
  * back) preserves the existing encrypted value. Entering new text
  * overwrites.
+ *
+ * SearXNG: there is no key; the instance URL and result language are
+ * edited instead.
  */
 export function EditIntegrationDialog({
   integration,
@@ -36,8 +39,12 @@ export function EditIntegrationDialog({
   const client = useFluxbaseClient()
   const queryClient = useQueryClient()
 
+  const isSearXNG = integration?.provider === 'searxng'
+
   const [name, setName] = useState('')
   const [apiKey, setApiKey] = useState('')
+  const [instanceUrl, setInstanceUrl] = useState('')
+  const [language, setLanguage] = useState('')
   const [enabled, setEnabled] = useState(true)
 
   // Sync local state when integration prop changes
@@ -45,6 +52,8 @@ export function EditIntegrationDialog({
     if (integration) {
       setName(integration.name)
       setApiKey(integration.config?.api_key ? '***masked***' : '')
+      setInstanceUrl(integration.config?.base_url ?? '')
+      setLanguage(integration.config?.language ?? '')
       setEnabled(integration.enabled)
     }
   }, [integration])
@@ -53,8 +62,10 @@ export function EditIntegrationDialog({
     mutationFn: () =>
       client.admin.ai.updateIntegration(integration!.id, {
         name,
-        // ponytail: server treats "***masked***" as "preserve existing"
-        config: { api_key: apiKey },
+        config: isSearXNG
+          ? { base_url: instanceUrl.trim(), language: language.trim() }
+          : // ponytail: server treats "***masked***" as "preserve existing"
+            { api_key: apiKey },
         enabled,
       }),
     onSuccess: async () => {
@@ -69,6 +80,8 @@ export function EditIntegrationDialog({
   })
 
   if (!integration) return null
+
+  const missingRequired = isSearXNG && !instanceUrl.trim()
 
   return (
     <Dialog open={!!integration} onOpenChange={onOpenChange}>
@@ -93,22 +106,52 @@ export function EditIntegrationDialog({
             />
           </div>
 
-          <div className='space-y-2'>
-            <Label htmlFor='edit-apiKey'>API Key</Label>
-            <Input
-              id='edit-apiKey'
-              type='password'
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              placeholder='Enter new key to replace'
-              disabled={integration.read_only}
-            />
-            <p className='text-muted-foreground text-xs'>
-              {integration.config?.api_key
-                ? 'Leave unchanged to preserve existing key.'
-                : 'No key set.'}
-            </p>
-          </div>
+          {isSearXNG ? (
+            <>
+              <div className='space-y-2'>
+                <Label htmlFor='edit-instanceUrl'>Instance URL</Label>
+                <Input
+                  id='edit-instanceUrl'
+                  type='url'
+                  value={instanceUrl}
+                  onChange={(e) => setInstanceUrl(e.target.value)}
+                  placeholder='https://searx.example.com'
+                  disabled={integration.read_only}
+                />
+              </div>
+
+              <div className='space-y-2'>
+                <Label htmlFor='edit-language'>Result language</Label>
+                <Input
+                  id='edit-language'
+                  value={language}
+                  onChange={(e) => setLanguage(e.target.value)}
+                  placeholder='en-US (optional)'
+                  disabled={integration.read_only}
+                />
+                <p className='text-muted-foreground text-xs'>
+                  Empty leaves it to the instance&apos;s default.
+                </p>
+              </div>
+            </>
+          ) : (
+            <div className='space-y-2'>
+              <Label htmlFor='edit-apiKey'>API Key</Label>
+              <Input
+                id='edit-apiKey'
+                type='password'
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder='Enter new key to replace'
+                disabled={integration.read_only}
+              />
+              <p className='text-muted-foreground text-xs'>
+                {integration.config?.api_key
+                  ? 'Leave unchanged to preserve existing key.'
+                  : 'No key set.'}
+              </p>
+            </div>
+          )}
 
           <div className='flex items-center justify-between'>
             <Label htmlFor='edit-enabled'>Enabled</Label>
@@ -126,7 +169,11 @@ export function EditIntegrationDialog({
             Cancel
           </Button>
           <Button
-            disabled={updateMutation.isPending || integration.read_only}
+            disabled={
+              updateMutation.isPending ||
+              integration.read_only ||
+              missingRequired
+            }
             onClick={() => updateMutation.mutate()}
           >
             {updateMutation.isPending ? 'Saving...' : 'Save'}

@@ -3242,9 +3242,10 @@ export type IntegrationType = "web_search" | "fetch_url";
 
 /**
  * Tool integration provider — identifies the specific service within
- * an integration type. E.g., for web_search: tavily, brave, jina.
+ * an integration type. E.g., for web_search: tavily, searxng.
  */
-export type IntegrationProvider = "tavily" | "brave" | "jina" | "singlefetch";
+export type IntegrationProvider =
+  "tavily" | "searxng" | "brave" | "jina" | "singlefetch";
 
 /**
  * Tool integration configuration. Mirrors the server-side

@@ -33,12 +33,16 @@ const (
 )
 
 // ProviderName identifies the specific service within an integration type.
-// E.g., for web_search: tavily, brave, jina. Stored in
+// E.g., for web_search: tavily, searxng. Stored in
 // `tool_integrations.provider` (CHECK constraint).
 type ProviderName string
 
 const (
-	ProviderTavily      ProviderName = "tavily"
+	ProviderTavily  ProviderName = "tavily"
+	ProviderSearXNG ProviderName = "searxng"
+
+	// Reserved names: the schema accepts them so an implementation can be
+	// added without a migration, but no client exists for them yet.
 	ProviderBrave       ProviderName = "brave"
 	ProviderJina        ProviderName = "jina"
 	ProviderSingleFetch ProviderName = "singlefetch"
@@ -54,6 +58,7 @@ var AllIntegrationTypes = []IntegrationType{
 // AllProviders is the closed set of valid provider values.
 var AllProviders = []ProviderName{
 	ProviderTavily,
+	ProviderSearXNG,
 	ProviderBrave,
 	ProviderJina,
 	ProviderSingleFetch,

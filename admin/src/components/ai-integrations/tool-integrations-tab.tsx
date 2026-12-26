@@ -44,7 +44,7 @@ import { EditIntegrationDialog } from "./edit-integration-dialog";
 
 /**
  * ToolIntegrationsTab lists, creates, edits, and tests non-LLM tool
- * integrations (currently: web search via Tavily). Mirrors AIProvidersTab
+ * integrations (currently: web search via Tavily or SearXNG). Mirrors AIProvidersTab
  * shape: table with row actions + create/edit dialogs + test-connection
  * button.
  */
@@ -103,7 +103,7 @@ export function ToolIntegrationsTab() {
           </CardTitle>
           <CardDescription>
             External services that chatbot specialists can call. Currently
-            supports web search via Tavily.
+            supports web search via Tavily or a SearXNG instance.
           </CardDescription>
         </div>
         <Button onClick={() => setShowCreateDialog(true)}>

@@ -94,7 +94,7 @@ var agentDescriptions = map[string]string{
 	"sql":    `- "sql"     — Investigates factual data questions by running SQL queries. Use for counts, lists, "show me", "how many", aggregations, filtering, joins, sorting, anything verifiable in the database.`,
 	"kb":     `- "kb"      — Searches knowledge bases (documents) for conceptual, descriptive, or explanatory information. Use for "what is", "explain", "tell me about", or when the answer needs document context.`,
 	"action": `- "action"  — Executes mutations or actions via edge functions / RPC procedures. Use when the user asks to create, update, delete, or trigger something.`,
-	"web":    `- "web"     — Searches the live web (Tavily) for current information. Use for "what's the latest X", "what time does Y close today", news, current prices/hours, recent docs, anything time-sensitive the database and KB won't know. Only available when the chatbot has web search enabled.`,
+	"web":    `- "web"     — Searches the live web for current information. Use for "what's the latest X", "what time does Y close today", news, current prices/hours, recent docs, anything time-sensitive the database and KB won't know. Only available when the chatbot has web search enabled.`,
 	"chat":   `- "chat"    — Handles greetings, chitchat, clarifications, follow-ups, and questions that don't need tools. Cheap model. Use as fallback when no specialist fits.`,
 }
 
@@ -385,7 +385,8 @@ func BuildVerifierPrompt() string {
 }
 
 // webAgentSystemPrompt is the Web Agent's static system prompt. Focused
-// on current-info / lookup questions via Tavily. The prompt enforces:
+// on current-info / lookup questions via the configured search provider.
+// The prompt enforces:
 //   - Always search before answering
 //   - Cite URLs in the response
 //   - Match the user's language
@@ -393,8 +394,8 @@ func BuildVerifierPrompt() string {
 const webAgentSystemPrompt = `You are the Web Agent in a multi-agent chatbot system. Your job is to answer questions about current events, recent information, or anything that needs up-to-date data from the internet.
 
 You have access to two tools:
-- web_search: search the web via Tavily
-- fetch_url: get the full content of a specific URL as markdown
+- web_search: search the web for current results with snippets
+- fetch_url: get the text content of a specific URL
 
 Investigation principles:
 1. ALWAYS run at least one web_search before answering. Never answer from your training data alone — the user is asking you specifically because they want current info.

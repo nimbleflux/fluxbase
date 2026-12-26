@@ -41,12 +41,16 @@ func (m *AIModule) Init(ctx context.Context, registry *ServiceRegistry) error {
 	vectorManager := vector.NewManager(&cfg.AI, aiStorage, db.Inspector(), db)
 
 	// Tool integrations (Web Agent specialist). Construct the EnvConfig
-	// from YAML/env vars so instance-level Tavily config produces a
-	// synthetic read-only FROM_CONFIG row — same pattern as AI providers.
+	// from YAML/env vars so instance-level Tavily or SearXNG config
+	// produces a synthetic read-only FROM_CONFIG row — same pattern as
+	// AI providers.
 	integrationsEnvConfig := &integrations.EnvConfig{
 		TavilyAPIKey:       cfg.AI.TavilyAPIKey,
 		TavilyDefaultDepth: cfg.AI.TavilyDefaultDepth,
 		TavilyBaseURL:      cfg.AI.TavilyBaseURL,
+		SearXNGURL:         cfg.AI.SearXNGURL,
+		SearXNGLanguage:    cfg.AI.SearXNGLanguage,
+		WebSearchProvider:  cfg.AI.WebSearchProvider,
 	}
 	integrationsStorage := integrations.NewStorage(db, cfg.EncryptionKeyBytes, integrationsEnvConfig)
 	integrationsHandler := integrations.NewHandler(integrationsStorage)

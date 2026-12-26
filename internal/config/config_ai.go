@@ -61,14 +61,22 @@ type AIConfig struct {
 	OllamaEndpoint string `mapstructure:"ollama_endpoint"`
 	OllamaModel    string `mapstructure:"ollama_model"`
 
-	// Tavily websearch Settings (for Web Agent specialist)
-	// When TavilyAPIKey is set, a read-only synthetic FROM_CONFIG tool
-	// integration row is exposed so instance-level deployments work the
-	// same as multi-tenant dashboard deployments. Mirror the OpenAI/
-	// Ollama env-config pattern.
+	// Web search Settings (for Web Agent specialist)
+	// When TavilyAPIKey or SearXNGURL is set, a read-only synthetic
+	// FROM_CONFIG tool integration row is exposed so instance-level
+	// deployments work the same as multi-tenant dashboard deployments.
+	// Mirror the OpenAI/Ollama env-config pattern.
 	TavilyAPIKey       string `mapstructure:"tavily_api_key"`
 	TavilyDefaultDepth string `mapstructure:"tavily_default_depth"` // "basic" (default) or "advanced"
 	TavilyBaseURL      string `mapstructure:"tavily_base_url"`      // optional override
+
+	// SearXNGURL points at a self-hosted SearXNG instance (no key needed).
+	SearXNGLanguage string `mapstructure:"searxng_language"` // e.g. "en-US", "nl-NL", "all"; empty = instance default
+	SearXNGURL      string `mapstructure:"searxng_url"`      // e.g. "https://searx.example.com"
+
+	// WebSearchProvider names the provider to use when both are
+	// configured: "tavily" or "searxng". Empty prefers Tavily.
+	WebSearchProvider string `mapstructure:"web_search_provider"`
 
 	// OCR Configuration (for image-based PDF extraction in knowledge bases)
 	OCREnabled   bool     `mapstructure:"ocr_enabled"`   // Enable OCR for image-based PDFs
@@ -170,6 +178,23 @@ func (ac *AIConfig) Validate() error {
 	}
 	if ac.ChatPingInterval < 0 {
 		return fmt.Errorf("chat_ping_interval must not be negative (0 disables it), got: %s", ac.ChatPingInterval)
+	}
+
+	// Validate web search configuration. A named provider needs its own
+	// settings, and a name that is no provider is refused here, where the
+	// operator reads it — not left to switch the Web Agent off silently.
+	switch strings.ToLower(strings.TrimSpace(ac.WebSearchProvider)) {
+	case "":
+	case "tavily":
+		if strings.TrimSpace(ac.TavilyAPIKey) == "" {
+			return fmt.Errorf("web_search_provider tavily requires tavily_api_key")
+		}
+	case "searxng":
+		if strings.TrimSpace(ac.SearXNGURL) == "" {
+			return fmt.Errorf("web_search_provider searxng requires searxng_url")
+		}
+	default:
+		return fmt.Errorf("web_search_provider must be tavily or searxng, got: %q", ac.WebSearchProvider)
 	}
 
 	return nil

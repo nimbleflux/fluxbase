@@ -62,11 +62,12 @@ func TestWebAgent_FetchURLTruncatesOnCharacterBoundary(t *testing.T) {
 	assert.Contains(t, toolResult, "content truncated", "the model must be told the page was cut")
 }
 
-// TestWebAgent_BoundsIterationsAndTavilyCalls covers a model that never
+// TestWebAgent_BoundsIterationsAndProviderCalls covers a model that never
 // stops searching. @fluxbase:max-iterations is shared with the SQL and
 // action agents and is often set generously, but every web search costs
-// money, so one turn must stay bounded no matter what it says.
-func TestWebAgent_BoundsIterationsAndTavilyCalls(t *testing.T) {
+// money or a rate-limit slot, so one turn must stay bounded no matter what
+// it says.
+func TestWebAgent_BoundsIterationsAndProviderCalls(t *testing.T) {
 	stub := newTavilyStub()
 	defer stub.Close()
 
@@ -79,19 +80,19 @@ func TestWebAgent_BoundsIterationsAndTavilyCalls(t *testing.T) {
 		assert.Positive(t, provider.Calls(), "the agent must try at least once")
 		assert.LessOrEqual(t, provider.Calls(), webAgentMaxIterations,
 			"model iterations must stop at the web agent's own cap, not max-iterations")
-		assert.LessOrEqual(t, len(stub.requests("/search")), webAgentMaxTavilyCalls,
-			"paid Tavily calls must stop at the per-turn cap")
+		assert.LessOrEqual(t, len(stub.requests("/search")), webAgentMaxCalls,
+			"provider calls must stop at the per-turn cap")
 		assert.NotEmpty(t, state.FinalResponse(), "the user must still get an answer")
 	})
 
-	t.Run("several searches per model turn: the Tavily budget binds", func(t *testing.T) {
+	t.Run("several searches per model turn: the call budget binds", func(t *testing.T) {
 		stub := newTavilyStub()
 		defer stub.Close()
 
 		provider, _ := runEndlessSearcher(t, stub, 3)
 
 		assert.LessOrEqual(t, provider.Calls(), webAgentMaxIterations)
-		assert.Equal(t, webAgentMaxTavilyCalls, len(stub.requests("/search")),
+		assert.Equal(t, webAgentMaxCalls, len(stub.requests("/search")),
 			"the whole budget is usable and not a single call more")
 	})
 }
