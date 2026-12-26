@@ -9,7 +9,8 @@ The Fluxbase CLI (`fluxbase`) provides command-line access to manage your Fluxba
 
 - macOS, Linux, or Windows
 - Network access to your Fluxbase server
-- (Optional) [Deno](https://deno.land/) for local function bundling
+
+No other runtime is needed: the CLI bundles functions and jobs itself. [Deno](https://deno.land/) is optional, and only used to inline `npm:`, `jsr:` and URL packages locally when it is installed (see [Edge Functions](/guides/edge-functions)).
 
 ## Installation Methods
 

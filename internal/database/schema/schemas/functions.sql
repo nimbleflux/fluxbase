@@ -659,12 +659,16 @@ LANGUAGE plpgsql
 VOLATILE
 AS $$
 BEGIN
-    -- When a shared module is updated, mark all dependent functions for rebundling
-    UPDATE edge_functions
+    -- When a shared module is updated, mark all dependent functions for rebundling.
+    -- Schema-qualified: this runs with the caller's search_path, which does not
+    -- include this schema, so the unqualified names failed with
+    -- 'relation "edge_functions" does not exist' and no shared module could
+    -- ever be updated.
+    UPDATE functions.edge_functions
     SET needs_rebundle = TRUE
     WHERE id IN (
         SELECT function_id
-        FROM function_dependencies
+        FROM functions.function_dependencies
         WHERE shared_module_id = NEW.id
     );
     RETURN NEW;

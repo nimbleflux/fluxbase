@@ -338,7 +338,7 @@ async function handler(req) {
 
 1. **Detection** - Fluxbase detects import statements in your code
 2. **Validation** - Imports are checked against security blocklist
-3. **Bundling** - Deno bundles your code with dependencies into a single file
+3. **Bundling** - Your code and its dependencies are bundled into a single file. The CLI does this in-process when you sync; the server does it for code sent via the API
 4. **Storage** - Bundled code is stored in the database for fast execution
 5. **Execution** - Runtime uses the pre-bundled code (no bundling overhead)
 
@@ -464,12 +464,12 @@ You can self-host [esm.sh](https://github.com/esm-dev/esm.sh) or mirror specific
 
 Bundle your functions on a development machine with internet access, then deploy the pre-bundled code to your air-gapped server. The server will skip bundling when it receives pre-bundled code.
 
-**Method A: Use the CLI with Deno installed locally**
+**Method A: Use the CLI on a machine with internet access**
 
-The Fluxbase CLI automatically bundles locally when Deno is available:
+The Fluxbase CLI bundles locally, in-process. With Deno installed it also inlines `npm:`, `jsr:` and URL packages, so the bundle is self-contained and the server needs no registry access:
 
 ```bash
-# On machine with internet + Deno installed
+# On machine with internet access, with Deno installed for npm packages
 cd your-project/fluxbase/functions
 
 # Sync will bundle locally and send pre-bundled code
@@ -481,6 +481,8 @@ fluxbase functions sync --namespace production
 ```
 
 The CLI sends `is_bundled: true` and `original_code` so the server stores both versions (bundled for execution, original for editing in the admin UI).
+
+Without Deno the CLI still inlines every local import and shared module, but leaves `npm:`, `jsr:` and URL imports to the server, which must then reach the registries at deploy time. That is not an option for an air-gapped server: install Deno on the machine you sync from.
 
 **Method B: Bundle manually with Deno**
 

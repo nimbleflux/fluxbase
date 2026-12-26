@@ -435,33 +435,29 @@ func syncFunctionsFromDir(ctx context.Context, dir, namespace string, dryRun, de
 	}
 
 	if needsBundling {
-		b, err := bundler.NewBundler(dir)
-		if err != nil {
-			fmt.Println("  Note: Deno not available for local bundling. Server will bundle functions.")
-		} else {
-			for i, fn := range functions {
-				code := fn["code"].(string)
-				fnName := fn["name"].(string)
+		b := bundler.NewBundler(dir)
+		for i, fn := range functions {
+			code := fn["code"].(string)
+			fnName := fn["name"].(string)
 
-				if !b.NeedsBundle(code) {
-					continue
-				}
-
-				if err := b.ValidateImports(code); err != nil {
-					return fmt.Errorf("function %s: %w", fnName, err)
-				}
-
-				fmt.Printf("  Bundling %s...", fnName)
-				result, err := b.Bundle(ctx, code, sharedModulesMap)
-				if err != nil {
-					fmt.Println()
-					return fmt.Errorf("failed to bundle %s: %w", fnName, err)
-				}
-				fmt.Printf(" %s → %s\n", formatBytes(len(code)), formatBytes(len(result.BundledCode)))
-				functions[i]["original_code"] = code
-				functions[i]["code"] = result.BundledCode
-				functions[i]["is_bundled"] = true
+			if !b.NeedsBundle(code) {
+				continue
 			}
+
+			if err := b.ValidateImports(code); err != nil {
+				return fmt.Errorf("function %s: %w", fnName, err)
+			}
+
+			fmt.Printf("  Bundling %s...", fnName)
+			result, err := b.Bundle(ctx, code, sharedModulesMap)
+			if err != nil {
+				fmt.Println()
+				return fmt.Errorf("failed to bundle %s: %w", fnName, err)
+			}
+			fmt.Printf(" %s → %s\n", formatBytes(len(code)), formatBytes(len(result.BundledCode)))
+			functions[i]["original_code"] = code
+			functions[i]["code"] = result.BundledCode
+			functions[i]["is_bundled"] = !result.NeedsServerBundle
 		}
 	}
 
@@ -606,33 +602,29 @@ func syncJobsFromDir(ctx context.Context, dir, namespace string, dryRun, deleteM
 	}
 
 	if needsBundling {
-		b, err := bundler.NewBundler(dir)
-		if err != nil {
-			fmt.Println("  Note: Deno not available for local bundling. Server will bundle jobs.")
-		} else {
-			for i, job := range jobs {
-				code := job["code"].(string)
-				jobName := job["name"].(string)
+		b := bundler.NewBundler(dir)
+		for i, job := range jobs {
+			code := job["code"].(string)
+			jobName := job["name"].(string)
 
-				if !b.NeedsBundle(code) {
-					continue
-				}
-
-				if err := b.ValidateImports(code); err != nil {
-					return fmt.Errorf("job %s: %w", jobName, err)
-				}
-
-				fmt.Printf("  Bundling %s...", jobName)
-				result, err := b.Bundle(ctx, code, sharedModulesMap)
-				if err != nil {
-					fmt.Println()
-					return fmt.Errorf("failed to bundle %s: %w", jobName, err)
-				}
-				fmt.Printf(" %s → %s\n", formatBytes(len(code)), formatBytes(len(result.BundledCode)))
-				jobs[i]["original_code"] = code
-				jobs[i]["code"] = result.BundledCode
-				jobs[i]["is_bundled"] = true
+			if !b.NeedsBundle(code) {
+				continue
 			}
+
+			if err := b.ValidateImports(code); err != nil {
+				return fmt.Errorf("job %s: %w", jobName, err)
+			}
+
+			fmt.Printf("  Bundling %s...", jobName)
+			result, err := b.Bundle(ctx, code, sharedModulesMap)
+			if err != nil {
+				fmt.Println()
+				return fmt.Errorf("failed to bundle %s: %w", jobName, err)
+			}
+			fmt.Printf(" %s → %s\n", formatBytes(len(code)), formatBytes(len(result.BundledCode)))
+			jobs[i]["original_code"] = code
+			jobs[i]["code"] = result.BundledCode
+			jobs[i]["is_bundled"] = !result.NeedsServerBundle
 		}
 	}
 
@@ -762,33 +754,29 @@ func syncChatbotsFromDir(ctx context.Context, dir, namespace string, dryRun, del
 	}
 
 	if needsBundling {
-		b, err := bundler.NewBundler(dir)
-		if err != nil {
-			fmt.Println("  Note: Deno not available for local bundling. Server will bundle chatbots.")
-		} else {
-			for i, cb := range chatbots {
-				code := cb["code"].(string)
-				cbName := cb["name"].(string)
+		b := bundler.NewBundler(dir)
+		for i, cb := range chatbots {
+			code := cb["code"].(string)
+			cbName := cb["name"].(string)
 
-				if !b.NeedsBundle(code) {
-					continue
-				}
-
-				if err := b.ValidateImports(code); err != nil {
-					return fmt.Errorf("chatbot %s: %w", cbName, err)
-				}
-
-				fmt.Printf("  Bundling %s...", cbName)
-				result, err := b.Bundle(ctx, code, sharedModulesMap)
-				if err != nil {
-					fmt.Println()
-					return fmt.Errorf("failed to bundle %s: %w", cbName, err)
-				}
-				fmt.Printf(" %s → %s\n", formatBytes(len(code)), formatBytes(len(result.BundledCode)))
-				chatbots[i]["original_code"] = code
-				chatbots[i]["code"] = result.BundledCode
-				chatbots[i]["is_bundled"] = true
+			if !b.NeedsBundle(code) {
+				continue
 			}
+
+			if err := b.ValidateImports(code); err != nil {
+				return fmt.Errorf("chatbot %s: %w", cbName, err)
+			}
+
+			fmt.Printf("  Bundling %s...", cbName)
+			result, err := b.Bundle(ctx, code, sharedModulesMap)
+			if err != nil {
+				fmt.Println()
+				return fmt.Errorf("failed to bundle %s: %w", cbName, err)
+			}
+			fmt.Printf(" %s → %s\n", formatBytes(len(code)), formatBytes(len(result.BundledCode)))
+			chatbots[i]["original_code"] = code
+			chatbots[i]["code"] = result.BundledCode
+			chatbots[i]["is_bundled"] = !result.NeedsServerBundle
 		}
 	}
 

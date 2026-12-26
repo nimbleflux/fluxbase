@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -74,6 +75,16 @@ func sanitizeAndValidatePath(baseDir, relativePath string) (string, error) {
 
 	return fullPath, nil
 }
+
+// denoBundleMu serializes `deno bundle` runs.
+//
+// Concurrent runs share one DENO_DIR, and when a bundle first needs deno's
+// npm-backed esbuild every process tries to install the same binary there:
+// "failed to copy esbuild binary … Text file busy (os error 26)". A server
+// bundling a directory of functions on a cold cache lost several of them this
+// way. Bundling is a deploy-time operation, so a queue costs nothing where the
+// race costs a failed sync.
+var denoBundleMu sync.Mutex
 
 // Bundler handles bundling edge functions with npm dependencies
 type Bundler struct {
@@ -247,6 +258,11 @@ func (b *Bundler) Bundle(ctx context.Context, code string) (*BundleResult, error
 	_ = inputFile.Close()
 
 	// Set timeout for bundling (30 seconds)
+	// One deno at a time (see denoBundleMu). The timeout starts here, after
+	// any wait for the lock, so a queued bundle is not timed out before it ran.
+	denoBundleMu.Lock()
+	defer denoBundleMu.Unlock()
+
 	bundleCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
@@ -538,6 +554,11 @@ func (b *Bundler) BundleWithFiles(ctx context.Context, mainCode string, supporti
 	}
 
 	// Set timeout for bundling (30 seconds)
+	// One deno at a time (see denoBundleMu). The timeout starts here, after
+	// any wait for the lock, so a queued bundle is not timed out before it ran.
+	denoBundleMu.Lock()
+	defer denoBundleMu.Unlock()
+
 	bundleCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 

@@ -2,10 +2,13 @@ package jobs
 
 import (
 	"context"
+	"os/exec"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/nimbleflux/fluxbase/internal/functions"
 )
 
 func TestJobSyncer_Preprocess_StoresInMap(t *testing.T) {
@@ -121,6 +124,28 @@ func TestJobSyncer_Preprocess_NilFallback(t *testing.T) {
 	pp := syncer.preprocessed["missing-job"]
 	assert.Nil(t, pp, "no entry should exist")
 	_ = item
+}
+
+func TestJobSyncer_Preprocess_ReportsBundleError(t *testing.T) {
+	if _, err := exec.LookPath("deno"); err != nil {
+		t.Skip("Deno not installed, skipping bundler tests")
+	}
+	bundler, err := functions.NewBundler()
+	require.NoError(t, err)
+	syncer := newJobSyncer(&Handler{loader: &Loader{bundler: bundler}}, context.Background(), "default", "", nil)
+
+	// An import nothing provides, the shape of code synced without its
+	// shared modules. It used to be stored as sent, with the error on the
+	// row, and the sync still counted it a success.
+	item := jobSyncItem{
+		Name: "broken-job",
+		Code: "import { helper } from \"./missing.ts\";\nexport async function handler() { return helper(); }",
+	}
+
+	err = syncer.Preprocess(context.Background(), item)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "bundle error")
+	assert.Nil(t, syncer.preprocessed["broken-job"], "a job that cannot be bundled must not be stored")
 }
 
 func boolPtr(b bool) *bool {

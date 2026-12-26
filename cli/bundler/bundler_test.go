@@ -1,6 +1,9 @@
 package bundler
 
 import (
+	"context"
+	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -188,4 +191,140 @@ func searchString(s, substr string) bool {
 		}
 	}
 	return false
+}
+
+// importStatementForShared matches an import or re-export of a _shared/
+// module. The bundle keeps esbuild's "// _shared/x.ts" banner comments for the
+// modules it inlined, so a plain substring check would not do.
+var importStatementForShared = regexp.MustCompile(`(?m)^\s*(?:import|export)[^\n]*_shared/`)
+
+func TestBundleInProcess(t *testing.T) {
+	// Bundling must not depend on anything installed on the machine.
+	t.Setenv("PATH", "")
+	b := NewBundler("")
+	b.denoPath = "" // whatever this machine has installed
+
+	t.Run("inlines shared modules and their own imports", func(t *testing.T) {
+		code := `import { shared } from "_shared/lib";
+export default async () => new Response(shared());`
+		shared := map[string]string{
+			"_shared/lib.ts": `import { dep } from "./dep";
+export const shared = () => "lib:" + dep();`,
+			"_shared/dep.ts": `export const dep = () => "déps";`,
+		}
+		result, err := b.Bundle(context.Background(), code, shared)
+		if err != nil {
+			t.Fatalf("Bundle: %v", err)
+		}
+		if !result.IsBundled || result.BundledCode == "" {
+			t.Fatalf("not bundled: %+v", result)
+		}
+		if importStatementForShared.MatchString(result.BundledCode) {
+			t.Errorf("shared module import left in bundle:\n%s", result.BundledCode)
+		}
+		// Non-ASCII text must survive as UTF-8, not as escapes.
+		if !strings.Contains(result.BundledCode, `"déps"`) {
+			t.Errorf("dependency content missing from bundle:\n%s", result.BundledCode)
+		}
+		if result.OriginalCode != code {
+			t.Errorf("OriginalCode = %q, want the input", result.OriginalCode)
+		}
+		if NeedsServerBundle(result.BundledCode) {
+			t.Errorf("NeedsServerBundle = true for a bundle without remote imports")
+		}
+	})
+
+	t.Run("leaves remote and node imports to the server", func(t *testing.T) {
+		code := `import JSZip from "npm:jszip";
+import { Hono } from "jsr:@hono/hono";
+import x from "https://example.com/x.ts";
+import { bold } from "node:fmt";
+import { shared } from "_shared/lib";
+export default async () => new Response([typeof JSZip, typeof Hono, typeof x, bold("a"), shared()].join(" "));`
+		result, err := b.Bundle(context.Background(), code, map[string]string{
+			"_shared/lib.ts": "export const shared = () => \"lib\";",
+		})
+		if err != nil {
+			t.Fatalf("Bundle: %v", err)
+		}
+		for _, want := range []string{`from "npm:jszip"`, `from "jsr:@hono/hono"`, `from "https://example.com/x.ts"`, `from "node:fmt"`} {
+			if !strings.Contains(result.BundledCode, want) {
+				t.Errorf("bundle does not keep %s:\n%s", want, result.BundledCode)
+			}
+		}
+		if importStatementForShared.MatchString(result.BundledCode) {
+			t.Errorf("shared module import left in bundle:\n%s", result.BundledCode)
+		}
+		if !NeedsServerBundle(result.BundledCode) {
+			t.Errorf("NeedsServerBundle = false for a bundle with npm:, jsr: and https: imports")
+		}
+		if !result.NeedsServerBundle {
+			t.Errorf("NeedsServerBundle = false: without deno the sync must leave this to the server")
+		}
+	})
+
+	t.Run("reports a module it cannot find", func(t *testing.T) {
+		_, err := b.Bundle(context.Background(), `import x from "_shared/nope";`+"\nexport default x;", nil)
+		if err == nil {
+			t.Fatal("Bundle succeeded for a missing module")
+		}
+		if !strings.Contains(err.Error(), "bundle failed") || !strings.Contains(err.Error(), "_shared/nope") {
+			t.Errorf("error does not name the missing module: %v", err)
+		}
+	})
+}
+
+func TestBundleFinishWithDeno(t *testing.T) {
+	b := NewBundler("")
+	if b.denoPath == "" {
+		t.Skip("Deno not installed, skipping")
+	}
+
+	// A package only deno can fetch. This needs the npm registry and is
+	// skipped when it cannot be reached, like the server's npm bundling tests.
+	code := "import JSZip from \"npm:jszip@3.10.1\";\nexport default async () => new Response(typeof JSZip);\n"
+	result, err := b.Bundle(context.Background(), code, nil)
+	if err != nil {
+		msg := err.Error()
+		for _, marker := range []string{"error sending request", "dns", "timed out", "connection refused", "certificate"} {
+			if strings.Contains(msg, marker) {
+				t.Skipf("npm registry unreachable: %v", err)
+			}
+		}
+		t.Fatalf("Bundle: %v", err)
+	}
+	if result.NeedsServerBundle {
+		t.Fatalf("bundle still needs the server with deno installed:\n%s", result.BundledCode)
+	}
+	if NeedsServerBundle(result.BundledCode) {
+		t.Errorf("remote import left in bundle:\n%s", result.BundledCode)
+	}
+	if !strings.Contains(result.BundledCode, "registry.npmjs.org/jszip/3.10.1") {
+		t.Errorf("npm package content missing from bundle:\n%s", result.BundledCode[:min(400, len(result.BundledCode))])
+	}
+}
+
+func TestNeedsServerBundle(t *testing.T) {
+	cases := []struct {
+		name string
+		code string
+		want bool
+	}{
+		{"npm package", `import JSZip from "npm:jszip";`, true},
+		{"npm side-effect import", `import "npm:jszip";`, true},
+		{"pinned npm package", `import x from "npm:jszip@3.10.1";`, true},
+		{"jsr package", `import { a } from "jsr:@std/path";`, true},
+		{"remote url", `import x from "https://esm.sh/x";`, true},
+		{"re-export from npm", `export * from "npm:jszip";`, true},
+		{"node builtin", `import { readFileSync } from "node:fs";`, false},
+		{"no imports", `export default async () => new Response("ok");`, false},
+		{"type-only import of a package", "import type { X } from \"npm:x\";\nexport default 1;", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := NeedsServerBundle(tc.code); got != tc.want {
+				t.Errorf("NeedsServerBundle = %v, want %v", got, tc.want)
+			}
+		})
+	}
 }
