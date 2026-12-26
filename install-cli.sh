@@ -48,7 +48,8 @@ detect_platform() {
             OS="darwin"
             ;;
         mingw*|msys*|cygwin*)
-            OS="windows"
+            # No Windows binary is published (the server ships for Linux only).
+            error "No Windows binary is published; build the CLI from source with 'make cli-cross-compile'"
             ;;
         *)
             error "Unsupported operating system: $OS"
