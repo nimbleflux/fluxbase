@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -250,12 +251,23 @@ func isDomainAllowed(hostname string, allowedDomains []string) bool {
 // validateNotPrivateIP checks if hostname resolves to public IPs only
 // This is SSRF protection
 func validateNotPrivateIP(hostname string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := resolvePublicIPs(ctx, hostname)
+	return err
+}
+
+// resolvePublicIPs resolves hostname and returns its addresses once each
+// has been confirmed public. A caller that goes on to connect should dial
+// the addresses it was handed (see publicOnlyTransport): resolving the name
+// a second time reopens the gap this check closes.
+func resolvePublicIPs(ctx context.Context, hostname string) ([]netip.Addr, error) {
 	// Check for blocked internal hostnames
 	lowerHost := strings.ToLower(hostname)
 
 	// Block localhost variants
 	if lowerHost == "localhost" || lowerHost == "ip6-localhost" {
-		return fmt.Errorf("localhost is not allowed")
+		return nil, fmt.Errorf("localhost is not allowed")
 	}
 
 	// Block common internal/cloud metadata hostnames
@@ -269,37 +281,48 @@ func validateNotPrivateIP(hostname string) error {
 	}
 	for _, blocked := range blockedHostnames {
 		if lowerHost == blocked || strings.HasSuffix(lowerHost, "."+blocked) {
-			return fmt.Errorf("internal hostname '%s' is not allowed", hostname)
+			return nil, fmt.Errorf("internal hostname '%s' is not allowed", hostname)
 		}
 	}
 
 	// Block .local domains
 	if strings.HasSuffix(lowerHost, ".local") {
-		return fmt.Errorf("local domain '%s' is not allowed", hostname)
+		return nil, fmt.Errorf("local domain '%s' is not allowed", hostname)
 	}
 
 	// Resolve and check IPs
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	resolver := net.Resolver{}
-	ips, err := resolver.LookupIPAddr(ctx, hostname)
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, hostname)
 	if err != nil {
-		return fmt.Errorf("failed to resolve hostname: %w", err)
+		return nil, fmt.Errorf("failed to resolve hostname: %w", err)
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("hostname '%s' has no addresses", hostname)
 	}
 
+	// Every address is checked before any is returned: a name with one
+	// public and one private answer is refused, not half trusted.
+	public := make([]netip.Addr, 0, len(ips))
 	for _, ip := range ips {
 		if isPrivateIPAddress(ip.IP) {
-			return fmt.Errorf("hostname resolves to private IP %s", ip.IP.String())
+			return nil, fmt.Errorf("hostname resolves to private IP %s", ip.IP.String())
+		}
+		if addr, ok := netip.AddrFromSlice(ip.IP); ok {
+			public = append(public, addr.Unmap())
 		}
 	}
-
-	return nil
+	return public, nil
 }
 
 // isPrivateIPAddress checks if an IP address is in a private/internal range
 func isPrivateIPAddress(ip net.IP) bool {
 	if ip == nil {
 		return false
+	}
+
+	// The unspecified address reaches the local host on Linux, and neither
+	// it nor a multicast group is ever the public internet.
+	if ip.IsUnspecified() || ip.IsMulticast() {
+		return true
 	}
 
 	// Check for loopback

@@ -1275,6 +1275,34 @@ func TestAIConfig_Validate(t *testing.T) {
 			errMsg:  "chatbots_dir cannot be empty",
 		},
 		{
+			name:    "searxng as the web search provider with an instance URL",
+			modify:  func(c *AIConfig) { c.WebSearchProvider = "searxng"; c.SearXNGURL = "http://searxng:8080" },
+			wantErr: false,
+		},
+		{
+			name:    "tavily named as the web search provider with a key",
+			modify:  func(c *AIConfig) { c.WebSearchProvider = "Tavily"; c.TavilyAPIKey = "tvly-test" },
+			wantErr: false,
+		},
+		{
+			name:    "web search provider searxng without an instance URL",
+			modify:  func(c *AIConfig) { c.WebSearchProvider = "searxng" },
+			wantErr: true,
+			errMsg:  "web_search_provider searxng requires searxng_url",
+		},
+		{
+			name:    "web search provider tavily without a key",
+			modify:  func(c *AIConfig) { c.WebSearchProvider = "tavily" },
+			wantErr: true,
+			errMsg:  "web_search_provider tavily requires tavily_api_key",
+		},
+		{
+			name:    "a web search provider that does not exist",
+			modify:  func(c *AIConfig) { c.WebSearchProvider = "brave"; c.TavilyAPIKey = "tvly-test" },
+			wantErr: true,
+			errMsg:  `web_search_provider must be tavily or searxng, got: "brave"`,
+		},
+		{
 			name:    "zero max tokens",
 			modify:  func(c *AIConfig) { c.DefaultMaxTokens = 0 },
 			wantErr: true,

@@ -220,13 +220,19 @@ func (h *Handler) TestIntegration(c fiber.Ctx) error {
 	return c.JSON(resp)
 }
 
-// testIntegration runs a real provider call to verify credentials.
+// testIntegration runs a real provider call to verify the configuration.
 // Returns ("ok", "") on success or ("failed", "error message") on failure.
 // Times out after 30 seconds via the request context.
 func testIntegration(ctx context.Context, i *Integration) (status, errMsg string) {
 	switch i.Provider {
 	case ProviderTavily:
 		client := NewTavilyClient(i.Config["api_key"], i.Config["base_url"], nil)
+		if err := client.Ping(ctx); err != nil {
+			return "failed", err.Error()
+		}
+		return "ok", ""
+	case ProviderSearXNG:
+		client := NewSearXNGClient(i.Config["base_url"], i.Config["language"], nil)
 		if err := client.Ping(ctx); err != nil {
 			return "failed", err.Error()
 		}

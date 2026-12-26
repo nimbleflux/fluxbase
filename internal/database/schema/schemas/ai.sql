@@ -2937,7 +2937,7 @@ CREATE TABLE IF NOT EXISTS tool_integrations (
     CONSTRAINT tool_integrations_type_check
         CHECK (integration_type IN ('web_search','fetch_url')),
     CONSTRAINT tool_integrations_provider_check
-        CHECK (provider IN ('tavily','brave','jina','singlefetch'))
+        CHECK (provider IN ('tavily','searxng','brave','jina','singlefetch'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_ai_tool_integrations_tenant_id ON tool_integrations (tenant_id);

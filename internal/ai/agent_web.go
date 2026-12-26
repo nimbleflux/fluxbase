@@ -13,9 +13,9 @@ import (
 )
 
 // WebAgent is the specialist that answers current-info / lookup questions
-// via Tavily web search. Routes through the integrations storage to
-// resolve the configured Tavily credentials at turn start, then runs an
-// internal tool-calling loop with two tools: web_search and fetch_url.
+// via web search. Routes through the integrations storage to resolve the
+// configured search provider at turn start, then runs an internal
+// tool-calling loop with two tools: web_search and fetch_url.
 //
 // Opt-in: only runs when (a) the chatbot has @fluxbase:web-search enabled
 // and (b) a default web_search integration exists at the tenant/instance
@@ -23,23 +23,28 @@ import (
 // from the route whitelist.
 type WebAgent struct {
 	deps *AgentDeps
+	// fetchPage reads a page the model asked for, for providers that do
+	// not read pages themselves. Production uses the public-only fetcher;
+	// tests point it at a local server.
+	fetchPage func(ctx context.Context, pageURL string) (string, error)
 }
 
 // Per-turn ceilings for the Web Agent. @fluxbase:max-iterations is shared
 // with the SQL and action agents and is often set generously for long
-// investigations, but every web search is a paid call, so the Web Agent
-// keeps its own bound. Model iterations and Tavily calls are counted
-// separately because one model response can request several tool calls.
+// investigations, but every search provider call is a paid or rate-limited
+// one, so the Web Agent keeps its own bound. Model iterations and provider
+// calls are counted separately because one model response can request
+// several tool calls.
 const (
-	webAgentMaxIterations  = 6
-	webAgentMaxTavilyCalls = 8
+	webAgentMaxIterations = 6
+	webAgentMaxCalls      = 8
 )
 
-// tavilyBudget caps the Tavily calls one turn may make.
-type tavilyBudget struct{ remaining int }
+// webCallBudget caps the search provider calls one turn may make.
+type webCallBudget struct{ remaining int }
 
-// spend reports whether a Tavily call may proceed, and counts it if so.
-func (b *tavilyBudget) spend() bool {
+// spend reports whether a provider call may proceed, and counts it if so.
+func (b *webCallBudget) spend() bool {
 	if b == nil || b.remaining <= 0 {
 		return false
 	}
@@ -47,8 +52,59 @@ func (b *tavilyBudget) spend() bool {
 	return true
 }
 
+// webBackend is what the resolved default integration can do: search, and
+// read a page. Which pair a turn gets follows from the integration's
+// provider.
+type webBackend struct {
+	provider integrations.ProviderName
+	searcher interface {
+		Search(ctx context.Context, opts integrations.SearchOptions) (*integrations.SearchResult, error)
+	}
+	fetchPage func(ctx context.Context, pageURL string) (string, error)
+}
+
+// newWebBackend builds the backend for an integration, or says what its
+// configuration is missing.
+func newWebBackend(integration *integrations.Integration, fetchPage func(ctx context.Context, pageURL string) (string, error)) (*webBackend, error) {
+	switch integration.Provider {
+	case integrations.ProviderTavily:
+		apiKey := integration.Config["api_key"]
+		if apiKey == "" {
+			log.Warn().
+				Str("integration", integration.Name).
+				Msg("Web agent routed but the resolved integration has an empty api_key. " +
+					"Re-enter the Tavily API key in the admin UI (AI → Integrations).")
+			return nil, fmt.Errorf("web agent: integration %q has empty api_key", integration.Name)
+		}
+		client := integrations.NewTavilyClient(apiKey, integration.Config["base_url"], nil)
+		return &webBackend{
+			provider: integrations.ProviderTavily,
+			searcher: client,
+			fetchPage: func(ctx context.Context, pageURL string) (string, error) {
+				return extractPage(ctx, client, pageURL)
+			},
+		}, nil
+	case integrations.ProviderSearXNG:
+		// The instance searches; it does not read pages, so fetch_url is
+		// served by the public-only page fetcher.
+		client := integrations.NewSearXNGClient(integration.Config["base_url"], integration.Config["language"], nil)
+		if err := client.Validate(); err != nil {
+			return nil, fmt.Errorf("web agent: integration %q: %w", integration.Name, err)
+		}
+		return &webBackend{
+			provider:  integrations.ProviderSearXNG,
+			searcher:  client,
+			fetchPage: fetchPage,
+		}, nil
+	default:
+		return nil, fmt.Errorf("web agent: provider %q is not implemented", integration.Provider)
+	}
+}
+
 // NewWebAgent constructs a WebAgent bound to the given deps.
-func NewWebAgent(deps *AgentDeps) *WebAgent { return &WebAgent{deps: deps} }
+func NewWebAgent(deps *AgentDeps) *WebAgent {
+	return &WebAgent{deps: deps, fetchPage: fetchPublicPage}
+}
 
 // Name implements Node.
 func (a *WebAgent) Name() string { return "web" }
@@ -57,11 +113,11 @@ func (a *WebAgent) Name() string { return "web" }
 //
 // Resolution flow:
 //  1. Resolve default web_search integration from deps.Integrations
-//  2. Construct TavilyClient from integration.Config.api_key + chatbot-level defaults
+//  2. Build the provider's backend from the integration's config
 //  3. Build messages with focused web-research prompt
 //  4. Internal tool loop bounded by chatbot.MaxToolIterations:
 //     - LLM call (non-streaming) → may emit reasoning + tool_call
-//     - For each tool_call: execute via Tavily, return short summary
+//     - For each tool_call: execute via the provider, return short summary
 //     - When LLM emits no tool_call: that's the final answer
 //  5. Stream final answer through Sender.SendContent
 //  6. Append to state.AgentOutputs + state.FinalResponse
@@ -76,7 +132,8 @@ func (a *WebAgent) Run(ctx context.Context, state *State) error {
 			Str("chatbot", chatbot.Name).
 			Str("conversation_id", a.deps.ConversationID).
 			Msg("Web agent routed but no integrations storage configured — web search is effectively disabled. " +
-				"Set a Tavily API key via the admin UI (AI → Integrations) or FLUXBASE_AI_TAVILY_API_KEY. " +
+				"Configure a web search integration via the admin UI (AI → Integrations), " +
+				"FLUXBASE_AI_TAVILY_API_KEY or FLUXBASE_AI_SEARXNG_URL. " +
 				"Falling back to ReAct loop (no web tool).")
 		return fmt.Errorf("web agent: no integrations storage configured")
 	}
@@ -91,26 +148,24 @@ func (a *WebAgent) Run(ctx context.Context, state *State) error {
 		log.Warn().
 			Str("chatbot", chatbot.Name).
 			Str("conversation_id", a.deps.ConversationID).
-			Msg("Web agent routed but no web_search integration resolves — the Tavily key is missing/empty. " +
-				"Configure it in the admin UI (AI → Integrations) or via FLUXBASE_AI_TAVILY_API_KEY. " +
+			Msg("Web agent routed but no web_search integration resolves. " +
+				"Configure one in the admin UI (AI → Integrations), or via " +
+				"FLUXBASE_AI_TAVILY_API_KEY or FLUXBASE_AI_SEARXNG_URL. " +
 				"Falling back to ReAct loop (no web tool); current-info questions cannot be answered.")
 		return fmt.Errorf("web agent: no web_search integration configured")
 	}
 
-	apiKey := integration.Config["api_key"]
-	if apiKey == "" {
+	backend, err := newWebBackend(integration, a.fetchPage)
+	if err != nil {
 		log.Warn().
 			Str("chatbot", chatbot.Name).
 			Str("integration", integration.Name).
+			Str("provider", string(integration.Provider)).
 			Str("conversation_id", a.deps.ConversationID).
-			Msg("Web agent routed but the resolved integration has an empty api_key. " +
-				"Re-enter the Tavily API key in the admin UI (AI → Integrations).")
-		return fmt.Errorf("web agent: integration %q has empty api_key", integration.Name)
+			Msg("Web agent routed but its search integration is not usable. " +
+				"Falling back to ReAct loop (no web tool).")
+		return err
 	}
-	baseURL := integration.Config["base_url"]
-
-	// Construct Tavily client
-	client := integrations.NewTavilyClient(apiKey, baseURL, nil)
 
 	if a.deps.Sender != nil {
 		a.deps.Sender.SendAgentTransition(ctx, a.deps.ConversationID, AgentTransition{To: "web"})
@@ -143,7 +198,7 @@ func (a *WebAgent) Run(ctx context.Context, state *State) error {
 		maxIters = 5
 	}
 	maxIters = min(maxIters, webAgentMaxIterations)
-	budget := &tavilyBudget{remaining: webAgentMaxTavilyCalls}
+	budget := &webCallBudget{remaining: webAgentMaxCalls}
 
 	model := chatbot.Model
 	if override, ok := chatbot.SupervisorAgentModels["web"]; ok && override != "" {
@@ -204,7 +259,7 @@ func (a *WebAgent) Run(ctx context.Context, state *State) error {
 					ToolArgs: json.RawMessage(tc.Function.Arguments),
 				})
 			}
-			resultStr := a.executeTool(ctx, tc, client, chatbot, integration, budget)
+			resultStr := a.executeTool(ctx, tc, backend, chatbot, integration, budget)
 			// Short tool_result summary in the thought stream.
 			if a.deps.Sender != nil {
 				summary := resultStr
@@ -235,26 +290,26 @@ func (a *WebAgent) Run(ctx context.Context, state *State) error {
 	return nil
 }
 
-// executeTool dispatches one tool call to the Tavily client.
-func (a *WebAgent) executeTool(ctx context.Context, tc ToolCall, client *integrations.TavilyClient, chatbot *Chatbot, integration *integrations.Integration, budget *tavilyBudget) string {
+// executeTool dispatches one tool call to the integration's provider.
+func (a *WebAgent) executeTool(ctx context.Context, tc ToolCall, backend *webBackend, chatbot *Chatbot, integration *integrations.Integration, budget *webCallBudget) string {
 	switch tc.Function.Name {
 	case "web_search":
-		return a.executeWebSearch(ctx, tc, client, chatbot, integration, budget)
+		return a.executeWebSearch(ctx, tc, backend, chatbot, integration, budget)
 	case "fetch_url":
-		return a.executeFetchURL(ctx, tc, client, budget)
+		return a.executeFetchURL(ctx, tc, backend, budget)
 	default:
 		return fmt.Sprintf("Error: unknown tool %q", tc.Function.Name)
 	}
 }
 
 // webBudgetExhaustedMessage is the tool result that tells the model to stop
-// searching and answer. It is returned in place of a Tavily call once the
+// searching and answer. It is returned in place of a provider call once the
 // turn's budget is spent.
 const webBudgetExhaustedMessage = "This turn's web search budget is used up. Do not call web_search or fetch_url again. " +
 	"Answer from the results you already have, and say so plainly if they are not enough."
 
 // auditBudgetExhausted records that a tool call was refused because the
-// turn's Tavily budget was spent, so "why did it stop searching" is
+// turn's provider-call budget was spent, so "why did it stop searching" is
 // answerable from ai.tool_audit_log.
 func (a *WebAgent) auditBudgetExhausted(ctx context.Context, tc ToolCall) {
 	entry := a.auditEntry(tc)
@@ -284,8 +339,8 @@ func (a *WebAgent) auditEntry(tc ToolCall) *ToolAuditEntry {
 	return entry
 }
 
-// executeWebSearch runs a single Tavily /search call.
-func (a *WebAgent) executeWebSearch(ctx context.Context, tc ToolCall, client *integrations.TavilyClient, chatbot *Chatbot, integration *integrations.Integration, budget *tavilyBudget) string {
+// executeWebSearch runs a single search through the integration's provider.
+func (a *WebAgent) executeWebSearch(ctx context.Context, tc ToolCall, backend *webBackend, chatbot *Chatbot, integration *integrations.Integration, budget *webCallBudget) string {
 	var args struct {
 		Query          string   `json:"query"`
 		MaxResults     int      `json:"max_results,omitempty"`
@@ -323,7 +378,7 @@ func (a *WebAgent) executeWebSearch(ctx context.Context, tc ToolCall, client *in
 			fmt.Sprintf("Searching the web: %s", args.Query))
 	}
 
-	result, err := client.Search(ctx, integrations.SearchOptions{
+	result, err := backend.searcher.Search(ctx, integrations.SearchOptions{
 		Query:          args.Query,
 		MaxResults:     args.MaxResults,
 		SearchDepth:    args.SearchDepth,
@@ -332,19 +387,21 @@ func (a *WebAgent) executeWebSearch(ctx context.Context, tc ToolCall, client *in
 		IncludeAnswer:  true,
 	})
 	if err != nil {
-		// Audit the failed web_search so "Tavily isn't firing" is diagnosable.
+		// Audit the failed web_search so "why isn't search firing" is
+		// answerable from the provider named in the record.
 		entry := a.auditEntry(tc)
 		entry.Success = boolPtr(false)
 		entry.ErrorMessage = strPtr(fmt.Sprintf("web_search failed: %v", err))
+		entry.ResultMeta = []byte(fmt.Sprintf(`{"provider":%q}`, backend.provider))
 		a.deps.ToolAuditLogger.Log(ctx, entry)
 		return fmt.Sprintf("Error running web_search: %v", err)
 	}
 
-	// Format for LLM consumption. Synthesized answer first (if present),
-	// then result list with title/url/content.
+	// Format for LLM consumption. Synthesized answer first (when the
+	// provider has one), then result list with title/url/content.
 	var sb strings.Builder
 	if result.Answer != "" {
-		fmt.Fprintf(&sb, "Tavily synthesized answer: %s\n\n", result.Answer)
+		fmt.Fprintf(&sb, "Synthesized answer: %s\n\n", result.Answer)
 	}
 	fmt.Fprintf(&sb, "Top %d web results:\n", len(result.Results))
 	topURL := ""
@@ -362,13 +419,35 @@ func (a *WebAgent) executeWebSearch(ctx context.Context, tc ToolCall, client *in
 	entry := a.auditEntry(tc)
 	entry.Success = boolPtr(true)
 	entry.ResultSummary = strPtr(fmt.Sprintf("query=%q → %d results", args.Query, len(result.Results)))
-	entry.ResultMeta = []byte(fmt.Sprintf(`{"query":%q,"results":%d,"top_url":%q}`, args.Query, len(result.Results), topURL))
+	entry.ResultMeta = []byte(fmt.Sprintf(`{"provider":%q,"query":%q,"results":%d,"top_url":%q}`,
+		backend.provider, args.Query, len(result.Results), topURL))
 	a.deps.ToolAuditLogger.Log(ctx, entry)
 	return formatted
 }
 
-// executeFetchURL runs a single Tavily /extract call.
-func (a *WebAgent) executeFetchURL(ctx context.Context, tc ToolCall, client *integrations.TavilyClient, budget *tavilyBudget) string {
+// extractPage reads one page with Tavily's /extract endpoint.
+func extractPage(ctx context.Context, client *integrations.TavilyClient, pageURL string) (string, error) {
+	result, err := client.Extract(ctx, integrations.ExtractOptions{URLs: []string{pageURL}})
+	if err != nil {
+		return "", err
+	}
+	if len(result.Results) == 0 {
+		return "", fmt.Errorf("tavily returned no results for %s", pageURL)
+	}
+	r := result.Results[0]
+	if r.Failed {
+		return "", fmt.Errorf("extracting %s: %s", r.URL, r.Error)
+	}
+	return r.RawContent, nil
+}
+
+// fetchMaxContentBytes caps what one page contributes to the model's
+// context. Real-world pages can be 50KB+; the model only needs the
+// relevant section.
+const fetchMaxContentBytes = 8 * 1024
+
+// executeFetchURL reads one page through the integration's provider.
+func (a *WebAgent) executeFetchURL(ctx context.Context, tc ToolCall, backend *webBackend, budget *webCallBudget) string {
 	var args struct {
 		URL string `json:"url"`
 	}
@@ -388,42 +467,27 @@ func (a *WebAgent) executeFetchURL(ctx context.Context, tc ToolCall, client *int
 			fmt.Sprintf("Fetching page: %s", args.URL))
 	}
 
-	result, err := client.Extract(ctx, integrations.ExtractOptions{URLs: []string{args.URL}})
+	content, err := backend.fetchPage(ctx, args.URL)
 	if err != nil {
 		entry := a.auditEntry(tc)
 		entry.Success = boolPtr(false)
 		entry.ErrorMessage = strPtr(fmt.Sprintf("fetch_url failed: %v", err))
+		entry.ResultSummary = strPtr(fmt.Sprintf("url=%q → failed", args.URL))
+		entry.ResultMeta = []byte(fmt.Sprintf(`{"provider":%q}`, backend.provider))
 		a.deps.ToolAuditLogger.Log(ctx, entry)
 		return fmt.Sprintf("Error running fetch_url: %v", err)
 	}
-	if len(result.Results) == 0 {
-		entry := a.auditEntry(tc)
-		entry.Success = boolPtr(false)
-		entry.ErrorMessage = strPtr("Tavily returned no results")
-		entry.ResultSummary = strPtr(fmt.Sprintf("url=%q → no results", args.URL))
-		a.deps.ToolAuditLogger.Log(ctx, entry)
-		return "Error: Tavily returned no results for this URL"
-	}
-	r := result.Results[0]
-	if r.Failed {
-		entry := a.auditEntry(tc)
-		entry.Success = boolPtr(false)
-		entry.ErrorMessage = strPtr(r.Error)
-		a.deps.ToolAuditLogger.Log(ctx, entry)
-		return fmt.Sprintf("Error extracting %s: %s", r.URL, r.Error)
-	}
-	// ponytail: cap content at 8KB so we don't blow the LLM context window.
-	// Real-world pages can be 50KB+; the LLM only needs the relevant section.
-	content := r.RawContent
-	const maxLen = 8 * 1024
-	if len(content) > maxLen {
-		content = truncateUTF8(content, maxLen) + "\n\n[... content truncated at 8KB ...]"
+
+	pageBytes := len(content)
+	if pageBytes > fetchMaxContentBytes {
+		content = truncateUTF8(content, fetchMaxContentBytes) + "\n\n[... content truncated at 8KB ...]"
 	}
 	entry := a.auditEntry(tc)
 	entry.Success = boolPtr(true)
-	entry.ResultSummary = strPtr(fmt.Sprintf("url=%q → %d bytes", args.URL, len(r.RawContent)))
+	entry.ResultSummary = strPtr(fmt.Sprintf("url=%q → %d bytes", args.URL, pageBytes))
+	entry.ResultMeta = []byte(fmt.Sprintf(`{"provider":%q}`, backend.provider))
 	a.deps.ToolAuditLogger.Log(ctx, entry)
-	return fmt.Sprintf("URL: %s\n\n%s", r.URL, content)
+	return fmt.Sprintf("URL: %s\n\n%s", args.URL, content)
 }
 
 // truncateUTF8 cuts s to at most maxBytes without splitting a character.
@@ -445,7 +509,7 @@ var WebSearchTool = Tool{
 	Type: "function",
 	Function: ToolFunction{
 		Name:        "web_search",
-		Description: "Search the web for current information using Tavily. Use for questions about recent events, current prices/hours, news, documentation, or anything that needs up-to-date info from the internet.\n\nWHEN TO USE:\n- User asks about current events, news, or anything time-sensitive (\"this weekend\", \"currently\", \"right now\", \"in 2026\", \"what's on\", \"events in {city}\")\n- Opening hours, admission prices, or whether a venue/attraction is open\n- Festivals, exhibitions, or seasonal happenings in a destination\n- User asks \"what is the latest X\" or \"how do I do X today\"\n- User asks about specific websites, products, or services\n- KB doesn't have the answer and SQL data won't help\n\nWHEN NOT TO USE:\n- The user asks about historical facts that haven't changed\n- The chatbot's knowledge base already has the answer\n- The user is asking about data in the application's own database\n\nReturns: synthesized answer (when available) + top web results with title, URL, and content snippet.",
+		Description: "Search the web for current information. Use for questions about recent events, current prices/hours, news, documentation, or anything that needs up-to-date info from the internet.\n\nWHEN TO USE:\n- User asks about current events, news, or anything time-sensitive (\"this weekend\", \"currently\", \"right now\", \"in 2026\", \"what's on\", \"events in {city}\")\n- Opening hours, admission prices, or whether a venue/attraction is open\n- Festivals, exhibitions, or seasonal happenings in a destination\n- User asks \"what is the latest X\" or \"how do I do X today\"\n- User asks about specific websites, products, or services\n- KB doesn't have the answer and SQL data won't help\n\nWHEN NOT TO USE:\n- The user asks about historical facts that haven't changed\n- The chatbot's knowledge base already has the answer\n- The user is asking about data in the application's own database\n\nReturns: synthesized answer (when available) + top web results with title, URL, and content snippet.",
 		Parameters: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -459,7 +523,7 @@ var WebSearchTool = Tool{
 				},
 				"search_depth": map[string]interface{}{
 					"type":        "string",
-					"description": `"basic" (default, faster) or "advanced" (slower, more thorough). Use "advanced" for complex research questions.`,
+					"description": `"basic" (default, faster) or "advanced" (slower, more thorough). Use "advanced" for complex research questions. Ignored by providers without a depth setting.`,
 				},
 			},
 			"required": []string{"query"},
@@ -472,7 +536,7 @@ var FetchURLTool = Tool{
 	Type: "function",
 	Function: ToolFunction{
 		Name:        "fetch_url",
-		Description: "Fetch the full content of a specific URL as clean markdown. Use after web_search when the top result needs more detail to answer the user's question.\n\nWHEN TO USE:\n- web_search returned a promising URL but the snippet is too short\n- User provided a specific URL directly\n- You need exact content from a page (e.g., current hours, menu, prices)\n\nReturns: the page's content as markdown (capped at 8KB to fit context window).",
+		Description: "Fetch the text content of a specific URL. Use after web_search when the top result needs more detail to answer the user's question.\n\nWHEN TO USE:\n- web_search returned a promising URL but the snippet is too short\n- User provided a specific URL directly\n- You need exact content from a page (e.g., current hours, menu, prices)\n\nReturns: the page's text (capped at 8KB to fit context window).",
 		Parameters: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{

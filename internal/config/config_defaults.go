@@ -345,10 +345,13 @@ func setDefaults() {
 	viper.SetDefault("ai.ollama_endpoint", "")        // No default endpoint
 	viper.SetDefault("ai.ollama_model", "")           // No default model
 
-	// AI Tavily websearch defaults (Web Agent specialist)
+	// AI websearch defaults (Web Agent specialist)
 	viper.SetDefault("ai.tavily_api_key", "")       // No default; off when empty
 	viper.SetDefault("ai.tavily_default_depth", "") // Empty = client default ("basic")
 	viper.SetDefault("ai.tavily_base_url", "")      // Empty = https://api.tavily.com
+	viper.SetDefault("ai.searxng_url", "")          // No default; off when empty
+	viper.SetDefault("ai.searxng_language", "")     // Empty = the instance's default
+	viper.SetDefault("ai.web_search_provider", "")  // Empty = Tavily when a key is set, else SearXNG
 
 	// AI Embedding Configuration defaults (for vector search)
 	viper.SetDefault("ai.embedding_enabled", false)            // Disabled by default

@@ -367,6 +367,12 @@ func getConfigAIValue(cfg *config.Config, parts []string) any {
 		return cfg.AI.TavilyDefaultDepth
 	case "tavily_base_url":
 		return cfg.AI.TavilyBaseURL
+	case "searxng_url":
+		return cfg.AI.SearXNGURL
+	case "searxng_language":
+		return cfg.AI.SearXNGLanguage
+	case "web_search_provider":
+		return cfg.AI.WebSearchProvider
 	}
 	return nil
 }

@@ -495,6 +495,13 @@ ai:
   # tavily_default_depth: ""            # FLUXBASE_AI_TAVILY_DEFAULT_DEPTH - "basic" (default) or "advanced"
   # tavily_base_url: ""                 # FLUXBASE_AI_TAVILY_BASE_URL - override endpoint (rare)
 
+  # SearXNG Web Search Settings (alternative to Tavily; self-hosted
+  # metasearch, so no key). The instance must list "json" under
+  # search.formats in its settings.yml.
+  # searxng_url: ""                     # FLUXBASE_AI_SEARXNG_URL - instance URL, e.g. http://searxng:8080
+  # searxng_language: ""                # FLUXBASE_AI_SEARXNG_LANGUAGE - result language, e.g. "en-US" (empty = instance default)
+  # web_search_provider: ""             # FLUXBASE_AI_WEB_SEARCH_PROVIDER - "tavily" or "searxng" when both are set (empty = Tavily)
+
   # Embedding Configuration (for vector search and knowledge bases)
   embedding_enabled: false              # FLUXBASE_AI_EMBEDDING_ENABLED - Enable embeddings
   # embedding_provider: ""              # FLUXBASE_AI_EMBEDDING_PROVIDER - Embedding provider (defaults to provider_type)

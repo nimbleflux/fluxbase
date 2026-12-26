@@ -1215,11 +1215,11 @@ The ReAct loop remains fully supported and is the right choice for simple low-co
 
 ### Web Search (Web Agent specialist)
 
-When the supervisor pipeline is enabled, you can also enable the Web Agent — a specialist that answers current-info questions by searching the live web via Tavily.
+When the supervisor pipeline is enabled, you can also enable the Web Agent — a specialist that answers current-info questions by searching the live web through the tenant's web search integration (Tavily or SearXNG).
 
 Two-part setup:
 
-1. **Tenant/instance level**: configure Tavily credentials in **AI → Tool Integrations** (UI) or via `FLUXBASE_AI_TAVILY_API_KEY` env var. See [Tool Integrations](/guides/ai-integrations/) for full setup.
+1. **Tenant/instance level**: configure a web search provider in **AI → Tool Integrations** (UI) or via the `FLUXBASE_AI_TAVILY_API_KEY` or `FLUXBASE_AI_SEARXNG_URL` env vars. See [Tool Integrations](/guides/ai-integrations/) for full setup.
 
 2. **Chatbot level**: opt in via annotation:
 
@@ -1235,7 +1235,7 @@ Two-part setup:
 
 When both are set, the supervisor routes current-info questions ("what's the latest X", "what time does Y close today", "find docs for Z") to the Web Agent automatically. No code changes elsewhere.
 
-If the Tavily key is missing or empty, the Web Agent can't run — the supervisor logs an actionable warning and falls back to the ReAct loop (which has no web tool). Check the server logs for `"Web agent routed but no web_search integration resolves"` to confirm the cause, and inspect the [`tool_audit_log`](#observability) table to see whether web searches were actually issued.
+If no usable integration resolves — a Tavily one without a key, a SearXNG one without an instance URL — the Web Agent can't run — the supervisor logs an actionable warning and falls back to the ReAct loop (which has no web tool). Check the server logs for `"Web agent routed but no web_search integration resolves"` to confirm the cause, and inspect the [`tool_audit_log`](#observability) table to see whether web searches were actually issued.
 
 See [Multi-Agent Supervisor](/guides/ai-agents/) for the full architecture, agent reference, and verification details.
 
@@ -1381,7 +1381,7 @@ Supervisor-mode turns also persist their routing decision, per-agent outputs, an
 
 ### Diagnosing "web search isn't firing"
 
-1. Check the server logs for `Web agent routed but no web_search integration resolves` → the Tavily key is missing/empty.
+1. Check the server logs for `Web agent routed but no web_search integration resolves` → no web search integration is usable (a missing Tavily key or SearXNG instance URL).
 2. Query `ai.tool_audit_log` for the conversation → if there are no `web_search` rows, the supervisor never routed to web (a prompt/routing issue) or the agent was gated off.
 3. Inspect `ai.messages.metadata.supervisor_plan.route` → confirm whether `web` was in the route at all.
 
