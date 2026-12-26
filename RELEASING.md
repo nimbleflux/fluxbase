@@ -57,7 +57,7 @@ Component toggles (all default on, except postgres images):
 
 | Toggle              | Produces                                                                 |
 |---------------------|--------------------------------------------------------------------------|
-| `publish_binaries`  | `fluxbase-server` tarballs (linux amd64/arm64, full OCR/vips feature set, SLSA-provenance attested) + `fluxbase` CLI (linux/darwin/windows) |
+| `publish_binaries`  | `fluxbase-server` tarballs (linux amd64/arm64, full OCR/vips feature set, SLSA-provenance attested) + `fluxbase` CLI (linux/darwin, amd64/arm64) |
 | `publish_docker`    | `ghcr.io/nimbleflux/fluxbase[:ver]` multi-arch, cosign-signed, SBOM + provenance |
 | `publish_docs`      | `ghcr.io/nimbleflux/fluxbase-docs`                                       |
 | `publish_npm_sdk`   | `@nimbleflux/fluxbase-sdk{,-react,-svelte,-next,-vue}` (OIDC trusted publishing) |
