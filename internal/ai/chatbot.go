@@ -49,13 +49,15 @@ type Chatbot struct {
 	DefaultTable    string             `json:"default_table,omitempty"`
 
 	// Runtime config
-	Enabled        bool    `json:"enabled"`
-	MaxTokens      int     `json:"max_tokens"`
-	Temperature    float64 `json:"temperature"`
-	HasMaxTokens   bool    `json:"has_max_tokens,omitempty"`  // true when @fluxbase:max-tokens was explicitly set
-	HasTemperature bool    `json:"has_temperature,omitempty"` // true when @fluxbase:temperature was explicitly set
-	Model          string  `json:"model,omitempty"`           // Model name from @fluxbase:model annotation
-	ProviderID     *string `json:"provider_id,omitempty"`
+	Enabled              bool    `json:"enabled"`
+	MaxTokens            int     `json:"max_tokens"`
+	Temperature          float64 `json:"temperature"`
+	HasMaxTokens         bool    `json:"has_max_tokens,omitempty"`          // true when @fluxbase:max-tokens was explicitly set
+	HasTemperature       bool    `json:"has_temperature,omitempty"`         // true when @fluxbase:temperature was explicitly set
+	HasDailyRequestLimit bool    `json:"has_daily_request_limit,omitempty"` // true when @fluxbase:daily-limit was explicitly set
+	HasDailyTokenBudget  bool    `json:"has_daily_token_budget,omitempty"`  // true when @fluxbase:token-budget was explicitly set
+	Model                string  `json:"model,omitempty"`                   // Model name from @fluxbase:model annotation
+	ProviderID           *string `json:"provider_id,omitempty"`
 
 	// Conversation config
 	PersistConversations bool `json:"persist_conversations"`
@@ -165,7 +167,10 @@ type ChatbotConfig struct {
 	Temperature    float64
 	HasMaxTokens   bool // true when @fluxbase:max-tokens was explicitly set
 	HasTemperature bool // true when @fluxbase:temperature was explicitly set
-	Model          string
+
+	HasDailyRequestLimit bool // true when @fluxbase:daily-limit was explicitly set
+	HasDailyTokenBudget  bool // true when @fluxbase:token-budget was explicitly set
+	Model                string
 
 	// Conversation settings
 	PersistConversations bool
@@ -554,6 +559,7 @@ func ParseChatbotConfig(code string) ChatbotConfig {
 	if matches := dailyLimitPattern.FindStringSubmatch(code); len(matches) > 1 {
 		if v, err := strconv.Atoi(matches[1]); err == nil {
 			config.DailyRequestLimit = v
+			config.HasDailyRequestLimit = true
 		}
 	}
 
@@ -561,6 +567,7 @@ func ParseChatbotConfig(code string) ChatbotConfig {
 	if matches := tokenBudgetPattern.FindStringSubmatch(code); len(matches) > 1 {
 		if v, err := strconv.Atoi(matches[1]); err == nil {
 			config.DailyTokenBudget = v
+			config.HasDailyTokenBudget = true
 		}
 	}
 
@@ -1047,6 +1054,8 @@ func (c *Chatbot) ApplyConfig(config ChatbotConfig) {
 	c.RateLimitPerMinute = config.RateLimitPerMinute
 	c.DailyRequestLimit = config.DailyRequestLimit
 	c.DailyTokenBudget = config.DailyTokenBudget
+	c.HasDailyRequestLimit = config.HasDailyRequestLimit
+	c.HasDailyTokenBudget = config.HasDailyTokenBudget
 	c.AllowUnauthenticated = config.AllowUnauthenticated
 	c.IsPublic = config.IsPublic
 	c.ResponseLanguage = config.ResponseLanguage

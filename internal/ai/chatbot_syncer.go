@@ -77,6 +77,7 @@ func (s *chatbotSyncer) Update(ctx context.Context, item chatbotSyncItem, existi
 	chatbot.CreatedAt = existing.CreatedAt
 	chatbot.CreatedBy = existing.CreatedBy
 	chatbot.Version = existing.Version
+	keepOperatorLimits(chatbot, existing)
 	if err := s.handler.storage.UpdateChatbot(ctx, chatbot); err != nil {
 		return err
 	}
@@ -114,4 +115,20 @@ func (s *chatbotSyncer) syncKnowledgeBaseLinks(ctx context.Context, chatbot *Cha
 	// Best-effort sync: log but don't fail the chatbot sync when the
 	// knowledge-base link refresh errors out.
 	_ = s.handler.knowledgeBaseStorage.SyncChatbotKnowledgeBaseLinks(ctx, chatbot.ID, chatbot.KnowledgeBases, maxChunks, similarityThreshold)
+}
+
+// keepOperatorLimits copies the stored usage limits onto a chatbot parsed
+// from its definition, unless the definition sets them.
+//
+// Usage limits are an operator setting: an admin sets or lifts them in the
+// dashboard to control cost. A definition that does not mention them used to
+// reset them to the platform defaults on every sync, which for a synced
+// deployment is every restart.
+func keepOperatorLimits(parsed, existing *Chatbot) {
+	if !parsed.HasDailyRequestLimit {
+		parsed.DailyRequestLimit = existing.DailyRequestLimit
+	}
+	if !parsed.HasDailyTokenBudget {
+		parsed.DailyTokenBudget = existing.DailyTokenBudget
+	}
 }

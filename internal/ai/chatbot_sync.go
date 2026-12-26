@@ -113,6 +113,7 @@ func (h *Handler) syncFromFilesystem(c fiber.Ctx, namespace string) error {
 			fsChatbot.CreatedAt = existing.CreatedAt
 			fsChatbot.CreatedBy = existing.CreatedBy
 			fsChatbot.Version = existing.Version
+			keepOperatorLimits(fsChatbot, existing)
 
 			if err := h.storage.UpdateChatbot(ctx, fsChatbot); err != nil {
 				log.Error().Err(err).Str("name", fsChatbot.Name).Msg("Failed to update chatbot")

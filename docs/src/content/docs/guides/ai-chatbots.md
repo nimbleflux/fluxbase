@@ -815,6 +815,13 @@ if (data) {
 }
 ```
 
+A sync reapplies the definition, so a setting the definition sets replaces
+whatever was changed in the dashboard. The usage limits are the exception:
+they are an operator setting. `@fluxbase:daily-limit` and
+`@fluxbase:token-budget` own their limit only while they are in the
+definition. Leave one out and the value from the dashboard is kept across
+syncs (a new chatbot starts from the defaults listed above).
+
 ### Provider Management
 
 Configure AI providers (OpenAI, Azure OpenAI, Anthropic Claude, or Ollama):
