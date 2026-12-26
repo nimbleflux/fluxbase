@@ -7,6 +7,29 @@ This file is generated from the conventional-commit history by
 [git-cliff](https://github.com/orhun/git-cliff) at release time — do not
 hand-edit release sections. See RELEASING.md for the release process.
 
+## v2026.12.7 (2026-12-26)
+
+
+### Bug fixes
+
+
+- **ai:** Tenant context reaches AI-side edge function invocations @bartcode
+
+- **ai:** The confirm-actions gate covers the legacy ReAct loop too @bartcode
+
+
+### Features
+
+
+- **ai:** @fluxbase:confirmation-timeout — per-chatbot answer window @bartcode
+
+
+### Miscellaneous
+
+
+- Update version to 2026.12.6 in deployment files @github-actions[bot]
+
+
 ## v2026.12.6 (2026-12-25)
 
 

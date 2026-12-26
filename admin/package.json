@@ -1,7 +1,7 @@
 {
   "name": "shadcn-admin",
   "private": false,
-  "version": "2026.12.6",
+  "version": "2026.12.7",
   "type": "module",
   "scripts": {
     "dev": "vite",
