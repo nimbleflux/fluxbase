@@ -7,7 +7,44 @@ This file is generated from the conventional-commit history by
 [git-cliff](https://github.com/orhun/git-cliff) at release time — do not
 hand-edit release sections. See RELEASING.md for the release process.
 
-## v2026.12.7 (2026-12-26)
+## v2026.12.8 (2026-12-26)
+
+
+### Bug fixes
+
+
+- **functions:** One deno bundle at a time on the server @bartcode
+
+- **jobs:** A job that cannot be bundled fails its sync @bartcode
+
+- **schema:** Shared modules could never be updated @bartcode
+
+- **ai:** Keep dashboard usage limits across a chatbot sync @bartcode
+
+
+### CI
+
+
+- **release:** Stop publishing a Windows CLI binary @bartcode
+
+
+### Features
+
+
+- **ai:** SearXNG as a web search provider @bartcode
+
+- **cli:** Bundle in-process with esbuild; deno is optional @bartcode
+
+
+### Miscellaneous
+
+
+- Update version to 2026.12.7 in deployment files @github-actions[bot]
+
+- **release:** Quote `@fluxbase` annotations in the release notes @bartcode
+
+
+## v2026.12.7 (2026-12-25)
 
 
 ### Bug fixes
