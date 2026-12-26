@@ -508,13 +508,7 @@ func runMCPToolsSync(cmd *cobra.Command, args []string) error {
 		// behave exactly as before.
 		if strings.Contains(code, "import ") && len(sharedModulesMap) > 0 {
 			if b == nil {
-				b, err = bundler.NewBundler(dir)
-				if err != nil {
-					// Deno not available — post raw code, server-side runtime
-					// will reject the imports but at least sync won't fail.
-					fmt.Println("Note: Deno not available for local bundling; tools with imports may fail at runtime.")
-					b = nil
-				}
+				b = bundler.NewBundler(dir)
 			}
 			if b != nil {
 				if !b.NeedsBundle(code) {

@@ -205,7 +205,7 @@ Functions can import from shared modules:
 import { helper } from "./_shared/utils.ts";
 ```
 
-If Deno is installed locally, functions with imports are automatically bundled before upload.
+Functions with imports are bundled before upload, in the CLI itself: Deno is not needed for that. `npm:`, `jsr:` and URL imports are inlined locally when Deno is installed; without it they are left for the server, which finishes them at deploy time.
 
 ---
 

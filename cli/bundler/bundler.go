@@ -3,6 +3,7 @@ package bundler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/evanw/esbuild/pkg/api"
 )
 
 // dataFileExtensions lists file extensions that should be inlined as JSON data
@@ -18,7 +21,7 @@ var dataFileExtensions = []string{".geojson"}
 
 // Bundler handles bundling edge functions with npm dependencies
 type Bundler struct {
-	denoPath  string
+	denoPath  string // Where deno is installed, or "" (see NewBundler)
 	sourceDir string // Original source directory for resolving relative imports
 }
 
@@ -28,6 +31,12 @@ type BundleResult struct {
 	OriginalCode string
 	IsBundled    bool
 	Error        string
+
+	// NeedsServerBundle is set when the bundle still imports npm:, jsr: or
+	// http(s): modules because deno is not installed to inline them. The sync
+	// sends such code with is_bundled=false, and the server's bundler finishes
+	// it.
+	NeedsServerBundle bool
 }
 
 // BlockedPackages contains npm packages that are not allowed for security reasons
@@ -43,41 +52,43 @@ var BlockedPackages = []string{
 }
 
 // NewBundler creates a new bundler instance.
-// Returns an error if Deno is not installed.
 // sourceDir is the original directory containing the source files, used for resolving relative imports.
-func NewBundler(sourceDir string) (*Bundler, error) {
-	// Try to find Deno executable
-	denoPath, err := exec.LookPath("deno")
-	if err != nil {
-		// Try common installation paths
-		commonPaths := []string{
-			"/usr/local/bin/deno",
-			"/usr/bin/deno",
-			"/opt/homebrew/bin/deno",
-			"/home/linuxbrew/.linuxbrew/bin/deno",
-		}
+//
+// Bundling itself runs in-process (see Bundle), so this never fails. deno is
+// looked up but optional: with it, npm:, jsr: and http(s): imports are inlined
+// locally as before; without it they are left for the server. This used to
+// return an error when deno was missing, and the sync then uploaded raw
+// sources for the server to bundle, which cannot resolve files it is never
+// sent.
+func NewBundler(sourceDir string) *Bundler {
+	return &Bundler{
+		denoPath:  findDeno(),
+		sourceDir: sourceDir,
+	}
+}
 
-		// Also check user home directory
-		if home, err := os.UserHomeDir(); err == nil {
-			commonPaths = append(commonPaths, home+"/.deno/bin/deno")
-		}
-
-		for _, path := range commonPaths {
-			if _, err := os.Stat(path); err == nil {
-				denoPath = path
-				break
-			}
-		}
-
-		if denoPath == "" {
-			return nil, fmt.Errorf("deno is required for bundling functions with imports. Install from https://deno.land")
-		}
+// findDeno returns the path of the deno executable, or "" when it is not
+// installed.
+func findDeno() string {
+	if denoPath, err := exec.LookPath("deno"); err == nil {
+		return denoPath
 	}
 
-	return &Bundler{
-		denoPath:  denoPath,
-		sourceDir: sourceDir,
-	}, nil
+	commonPaths := []string{
+		"/usr/local/bin/deno",
+		"/usr/bin/deno",
+		"/opt/homebrew/bin/deno",
+		"/home/linuxbrew/.linuxbrew/bin/deno",
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		commonPaths = append(commonPaths, home+"/.deno/bin/deno")
+	}
+	for _, path := range commonPaths {
+		if _, err := os.Stat(path); err == nil {
+			return path
+		}
+	}
+	return ""
 }
 
 // NeedsBundle checks if code contains import statements that require bundling
@@ -159,6 +170,10 @@ func transformBareImports(code string) string {
 
 // Bundle bundles TypeScript/JavaScript code with dependencies into a single file.
 // sharedModules is a map of module paths (e.g., "_shared/cors.ts") to their content.
+//
+// It runs in-process, so it needs nothing beyond this binary: no deno, no
+// network. Imports only the server can resolve (npm:, jsr:, http(s):, node:)
+// are left in the output for its runtime.
 func (b *Bundler) Bundle(ctx context.Context, code string, sharedModules map[string]string) (*BundleResult, error) {
 	result := &BundleResult{
 		OriginalCode: code,
@@ -241,29 +256,86 @@ func (b *Bundler) Bundle(ctx context.Context, code string, sharedModules map[str
 		}
 	}
 
-	// Set timeout for bundling (300 seconds to allow for npm package resolution)
+	// Bundle in-process with esbuild. Nothing is installed or downloaded, so
+	// this works on any machine. `deno bundle` used to run here as a child
+	// process, which put a 110 MB runtime requirement on every client.
+	bundled, bundleErr := bundleWithESBuild(workDir, mainPath)
+	if bundleErr != nil {
+		result.Error = bundleErr.Error()
+		return nil, fmt.Errorf("bundle failed: %s", result.Error)
+	}
+
+	result.BundledCode = bundled
+	result.IsBundled = true
+
+	// npm:, jsr: and http(s): imports are still in place. With deno
+	// installed they are inlined here, as they always were, so the bundle is
+	// self-contained and the server needs no registry access (the documented
+	// route for air-gapped servers). Without deno they are left to the server.
+	if NeedsServerBundle(bundled) && b.denoPath != "" {
+		finished, finishErr := finishWithDeno(ctx, b.denoPath, workDir, bundled)
+		if finishErr != nil {
+			result.Error = finishErr.Error()
+			return nil, fmt.Errorf("bundle failed: %s", result.Error)
+		}
+		result.BundledCode = finished
+	} else {
+		result.NeedsServerBundle = NeedsServerBundle(bundled)
+	}
+
+	// Validate bundled size (50MB limit - allows for embedded GeoJSON data)
+	if len(result.BundledCode) > 50*1024*1024 {
+		result.Error = fmt.Sprintf("bundled code exceeds 50MB limit (got %d bytes)", len(result.BundledCode))
+		return nil, fmt.Errorf("%s", result.Error)
+	}
+
+	return result, nil
+}
+
+// bundleWithESBuild bundles entryPoint (inside workDir) into one ES module
+// and returns its contents.
+//
+// The options describe the input the server's Deno runtime expects: ES module
+// syntax at the latest target, and npm:, jsr:, http(s): and node: imports left
+// in place for the runtime to resolve. Everything else (relative imports and
+// the _shared/ modules written next to the entry) is inlined.
+func bundleWithESBuild(workDir, entryPoint string) (string, error) {
+	result := api.Build(api.BuildOptions{
+		EntryPoints:   []string{entryPoint},
+		Bundle:        true,
+		Write:         false,
+		Format:        api.FormatESModule,
+		Platform:      api.PlatformNeutral,
+		Target:        api.ESNext,
+		Charset:       api.CharsetUTF8,
+		AbsWorkingDir: workDir,
+		Plugins:       []api.Plugin{denoExternalPlugin()},
+	})
+
+	if len(result.Errors) > 0 {
+		return "", errors.New(formatBuildErrors(workDir, result.Errors))
+	}
+	if len(result.OutputFiles) == 0 {
+		return "", errors.New("bundler produced no output")
+	}
+
+	return string(result.OutputFiles[0].Contents), nil
+}
+
+// finishWithDeno runs `deno bundle` on code whose only remaining imports are
+// packages deno can download (npm:, jsr:, http(s):). It is the only thing deno
+// is still used for: it needs network access, so the timeout is generous.
+func finishWithDeno(ctx context.Context, denoPath, workDir, code string) (string, error) {
+	entry := filepath.Join(workDir, ".fluxbase-bundle-remote.ts")
+	if err := os.WriteFile(entry, []byte(code), 0o600); err != nil { //nolint:gosec // temp file for bundling
+		return "", fmt.Errorf("failed to write entry for remote imports: %w", err)
+	}
+
 	bundleCtx, cancel := context.WithTimeout(ctx, 300*time.Second)
 	defer cancel()
 
-	// Build deno bundle command (native bundler using esbuild internally)
-	// Deno bundle automatically handles external imports (npm:*, https://, jsr:, etc.)
-	// and supports JSON/GeoJSON imports natively
-	// Output to stdout for maximum compatibility across Deno versions (1.x and 2.x)
-	args := []string{
-		"bundle",
-		"--quiet",
-		mainPath,
-	}
-
-	// Note: deno bundle automatically marks npm:*, https://* etc. as external imports.
-	// The bundled code runs on the server where Deno can resolve those directly at runtime.
-
-	// Run deno bundle command
-	cmd := exec.CommandContext(bundleCtx, b.denoPath, args...) //nolint:gosec // denoPath is validated in NewBundler
+	cmd := exec.CommandContext(bundleCtx, denoPath, "bundle", "--quiet", entry) //nolint:gosec // denoPath comes from exec.LookPath or a known location
 	cmd.Dir = workDir
-
-	// Build environment for Deno, ensuring DENO_DIR and HOME are set correctly
-	// Filter out existing DENO_DIR/HOME and add them explicitly at the end
 	cmd.Env = filterEnvVars(os.Environ(), "DENO_DIR", "HOME")
 	denoDir := os.Getenv("DENO_DIR")
 	if denoDir == "" {
@@ -275,80 +347,24 @@ func (b *Bundler) Bundle(ctx context.Context, code string, sharedModules map[str
 	}
 	cmd.Env = append(cmd.Env, "DENO_DIR="+denoDir, "HOME="+home)
 
-	// Capture stdout and stderr
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
 	runErr := cmd.Run()
-
-	// Check for timeout
 	if bundleCtx.Err() == context.DeadlineExceeded {
-		result.Error = "bundling timeout after 300s - package may be too large or network issue"
-		return nil, fmt.Errorf("bundling timeout: %s", result.Error)
+		return "", errors.New("bundling timeout after 300s - package may be too large or network issue")
 	}
-
-	// Check for bundling errors
 	if runErr != nil {
 		errMsg := stderr.String()
 		if errMsg == "" {
-			errMsg = stdout.String()
-		}
-		if errMsg == "" {
 			errMsg = runErr.Error()
 		}
-
-		// Clean up error message
-		result.Error = cleanBundleError(errMsg)
-		return nil, fmt.Errorf("bundle failed: %s", result.Error)
+		// The temporary directory's path means nothing to the user.
+		return "", errors.New(strings.ReplaceAll(errMsg, workDir+string(filepath.Separator), ""))
 	}
 
-	// Get bundled output from stdout
-	result.BundledCode = stdout.String()
-	result.IsBundled = true
-
-	// Validate bundled size (50MB limit - allows for embedded GeoJSON data)
-	if len(result.BundledCode) > 50*1024*1024 {
-		result.Error = fmt.Sprintf("bundled code exceeds 50MB limit (got %d bytes)", len(result.BundledCode))
-		return nil, fmt.Errorf("%s", result.Error)
-	}
-
-	return result, nil
-}
-
-// cleanBundleError cleans up error messages for better user experience
-func cleanBundleError(errMsg string) string {
-	// Remove file paths from temp files
-	errMsg = regexp.MustCompile(`/tmp/fluxbase-bundle-[a-zA-Z0-9]+/`).ReplaceAllString(errMsg, "")
-	// Remove references to our temporary entry file
-	errMsg = strings.ReplaceAll(errMsg, ".fluxbase-bundle-entry.ts", "<entry>")
-
-	// Extract the most relevant error message
-	lines := strings.Split(errMsg, "\n")
-	var relevantLines []string
-
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-
-		// Include error messages but skip noise
-		if strings.Contains(line, "error:") ||
-			strings.Contains(line, "Module not found") ||
-			strings.Contains(line, "Expected") ||
-			strings.Contains(line, "Unexpected") ||
-			strings.Contains(line, "Could not resolve") {
-			relevantLines = append(relevantLines, line)
-		}
-	}
-
-	if len(relevantLines) > 0 {
-		return strings.Join(relevantLines, "\n")
-	}
-
-	// Fallback to full error if we couldn't extract anything
-	return errMsg
+	return stdout.String(), nil
 }
 
 // filterEnvVars returns a copy of env with the specified variable names removed
@@ -367,6 +383,57 @@ func filterEnvVars(env []string, names ...string) []string {
 		}
 	}
 	return result
+}
+
+// formatBuildErrors renders esbuild's errors one per line, without the
+// temporary directory's path.
+func formatBuildErrors(workDir string, msgs []api.Message) string {
+	lines := make([]string, 0, len(msgs))
+	for _, msg := range msgs {
+		if msg.Location == nil {
+			lines = append(lines, msg.Text)
+			continue
+		}
+		file := msg.Location.File
+		if rel, err := filepath.Rel(workDir, file); err == nil && !strings.HasPrefix(rel, "..") {
+			file = rel
+		}
+		lines = append(lines, fmt.Sprintf("%s:%d:%d: %s", file, msg.Location.Line, msg.Location.Column, msg.Text))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// serverOnlyImport matches a static import or re-export of a module only the
+// server can provide: npm:, jsr: and http(s): packages.
+var serverOnlyImport = regexp.MustCompile("(?m)^\\s*(?:import|export)\\s+(?:type\\s+)?(?:[\\w\\s{},*$]*?\\s+from\\s+)?[\"`](?:npm:|jsr:|https?://)")
+
+// NeedsServerBundle reports whether bundled code still imports modules only
+// the server can inline: npm:, jsr: and http(s): packages. esbuild leaves
+// those in place, where `deno bundle` used to download them on the client.
+// Such code is sent with is_bundled=false, so the server finishes it with its
+// own deno bundler and the stored code ends up as self-contained as before.
+func NeedsServerBundle(bundledCode string) bool {
+	return serverOnlyImport.MatchString(bundledCode)
+}
+
+// denoExternalPlugin leaves the imports that only the server's Deno runtime
+// can resolve (npm:, jsr:, http(s): and node:) out of the bundle.
+func denoExternalPlugin() api.Plugin {
+	return api.Plugin{
+		Name: "deno-external",
+		Setup: func(build api.PluginBuild) {
+			external := func(filter string) {
+				build.OnResolve(api.OnResolveOptions{Filter: filter},
+					func(args api.OnResolveArgs) (api.OnResolveResult, error) {
+						return api.OnResolveResult{Path: args.Path, External: true}, nil
+					})
+			}
+			external(`^npm:`)
+			external(`^jsr:`)
+			external(`^https?://`)
+			external(`^node:`)
+		},
+	}
 }
 
 // isDataFile checks if a file path has a data file extension

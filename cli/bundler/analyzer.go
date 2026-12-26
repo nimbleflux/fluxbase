@@ -79,7 +79,7 @@ func (a *Analyzer) AnalyzeBundle(ctx context.Context, code string, functionName 
 		MinifySyntax:      false,
 		AbsWorkingDir:     tmpDir,
 		Plugins: []api.Plugin{
-			a.denoExternalPlugin(),
+			denoExternalPlugin(),
 		},
 	})
 
@@ -100,50 +100,6 @@ func (a *Analyzer) AnalyzeBundle(ctx context.Context, code string, functionName 
 
 	// Analyze the metafile
 	return a.analyzeMetafile(&metafile, functionName, tmpDir)
-}
-
-// denoExternalPlugin marks Deno-specific imports as external
-func (a *Analyzer) denoExternalPlugin() api.Plugin {
-	return api.Plugin{
-		Name: "deno-external",
-		Setup: func(build api.PluginBuild) {
-			// Mark npm: imports as external
-			build.OnResolve(api.OnResolveOptions{Filter: `^npm:`},
-				func(args api.OnResolveArgs) (api.OnResolveResult, error) {
-					return api.OnResolveResult{
-						Path:     args.Path,
-						External: true,
-					}, nil
-				})
-
-			// Mark https:// and http:// imports as external
-			build.OnResolve(api.OnResolveOptions{Filter: `^https?://`},
-				func(args api.OnResolveArgs) (api.OnResolveResult, error) {
-					return api.OnResolveResult{
-						Path:     args.Path,
-						External: true,
-					}, nil
-				})
-
-			// Mark jsr: imports as external
-			build.OnResolve(api.OnResolveOptions{Filter: `^jsr:`},
-				func(args api.OnResolveArgs) (api.OnResolveResult, error) {
-					return api.OnResolveResult{
-						Path:     args.Path,
-						External: true,
-					}, nil
-				})
-
-			// Mark node: imports as external
-			build.OnResolve(api.OnResolveOptions{Filter: `^node:`},
-				func(args api.OnResolveArgs) (api.OnResolveResult, error) {
-					return api.OnResolveResult{
-						Path:     args.Path,
-						External: true,
-					}, nil
-				})
-		},
-	}
 }
 
 // analyzeMetafile processes the metafile and returns analysis
