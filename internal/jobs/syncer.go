@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/google/uuid"
 
@@ -82,7 +83,6 @@ func (s *jobSyncer) Preprocess(ctx context.Context, item jobSyncItem) error {
 	code := item.Code
 	originalCode := item.Code
 	isBundled := false
-	var bundleError *string
 
 	if item.OriginalCode != nil {
 		originalCode = *item.OriginalCode
@@ -93,12 +93,15 @@ func (s *jobSyncer) Preprocess(ctx context.Context, item jobSyncItem) error {
 	} else {
 		bundledCode, bundleErr := s.handler.loader.BundleCode(ctx, item.Code)
 		if bundleErr != nil {
-			errMsg := bundleErr.Error()
-			bundleError = &errMsg
-		} else {
-			code = bundledCode
-			isBundled = true
+			// Report it, as the functions sync does. The job used to be stored
+			// with its raw code and the error on the row, and the sync still
+			// answered "0 errors": a deploy could not tell that jobs had
+			// imports nothing can resolve at run time. An existing job keeps
+			// its working code instead of being replaced by the broken one.
+			return fmt.Errorf("bundle error: %w", bundleErr)
 		}
+		code = bundledCode
+		isBundled = true
 	}
 
 	annotations := s.handler.loader.ParseAnnotations(originalCode)
@@ -106,7 +109,7 @@ func (s *jobSyncer) Preprocess(ctx context.Context, item jobSyncItem) error {
 	item.bundledCode = code
 	item.parsedCode = originalCode
 	item.isBundled = isBundled
-	item.bundleError = bundleError
+	item.bundleError = nil
 	item.annotations = annotations
 
 	s.preprocessed[item.Name] = &item
