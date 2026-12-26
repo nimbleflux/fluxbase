@@ -22,7 +22,7 @@ name: Release
 #
 # Component Toggles:
 #   - Publish binaries: Build and publish Go binaries (server: linux amd64+arm64
-#     with OCR/vips; CLI: linux/darwin/windows) + SLSA provenance attestations
+#     with OCR/vips; CLI: linux/darwin) + SLSA provenance attestations
 #   - Publish Docker image: Build and push the main Fluxbase Docker image
 #   - Publish docs Docker image: Build and push the documentation site image
 #   - Publish NPM SDK packages: Publish TypeScript and React SDK packages to NPM
@@ -966,9 +966,9 @@ jobs:
           - goos: darwin
             goarch: arm64
             runner: ubuntu-latest
-          - goos: windows
-            goarch: amd64
-            runner: ubuntu-latest
+          # No Windows binary: dropped in 2026.12.8, since the server ships for
+          # Linux only. The steps below still package a windows leg (zip, .exe),
+          # so adding one back here publishes a Windows CLI again.
 
     timeout-minutes: 30
     runs-on: ${{ matrix.runner }}

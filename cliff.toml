@@ -46,6 +46,14 @@ protect_breaking_commits = true
 # CalVer tags only (v2026.9.10, v2026.9.10-rc.1).
 tag_pattern = "v[0-9]+\\.[0-9]+\\.[0-9]+(-rc\\.[0-9]+)?$"
 sort_commits = "oldest"
+commit_preprocessors = [
+  # Commit subjects quote chatbot annotations such as "@fluxbase:max-tokens".
+  # In release notes GitHub autolinks "@fluxbase" to an unrelated account of
+  # that name and lists it as a contributor, so wrap the annotation in a code
+  # span, where mentions are not linked. The type and scope come first in a
+  # subject, so the conventional-commit parse below is unaffected.
+  { pattern = '@fluxbase(?::[A-Za-z0-9_-]+|:)?', replace = "`$0`" },
+]
 commit_parsers = [
   { message = "^feat", group = "Features" },
   { message = "^fix", group = "Bug fixes" },
@@ -59,3 +67,4 @@ commit_parsers = [
   { message = "^chore\\(deps", group = "Dependencies" },
   { message = "^chore", group = "Miscellaneous" },
 ]
+

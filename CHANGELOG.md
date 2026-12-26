@@ -21,7 +21,7 @@ hand-edit release sections. See RELEASING.md for the release process.
 ### Features
 
 
-- **ai:** @fluxbase:confirmation-timeout — per-chatbot answer window @bartcode
+- **ai:** `@fluxbase:confirmation-timeout` — per-chatbot answer window @bartcode
 
 
 ### Miscellaneous
@@ -675,7 +675,7 @@ hand-edit release sections. See RELEASING.md for the release process.
 ### Bug fixes
 
 
-- **rpc:** Honor @fluxbase:name annotation in sync (#365) @bartcode
+- **rpc:** Honor `@fluxbase:name` annotation in sync (#365) @bartcode
 
 - **sdk:** GetUser() falls back to the execution token when no session exists (#366) @bartcode
 
@@ -1622,7 +1622,7 @@ hand-edit release sections. See RELEASING.md for the release process.
 ### Bug fixes
 
 
-- **rpc:** Parse multi-line @fluxbase:input and @fluxbase:output JSON specs (#260) @bartcode
+- **rpc:** Parse multi-line `@fluxbase:input` and `@fluxbase:output` JSON specs (#260) @bartcode
 
 
 ### Features
@@ -2551,7 +2551,7 @@ hand-edit release sections. See RELEASING.md for the release process.
 ### Bug fixes
 
 
-- Add Vite alias for @fluxbase/sdk-react to resolve ESM module @bartcode
+- Add Vite alias for `@fluxbase`/sdk-react to resolve ESM module @bartcode
 
 
 ### Miscellaneous
@@ -3410,7 +3410,7 @@ hand-edit release sections. See RELEASING.md for the release process.
 ### Dependencies
 
 
-- **deps:** Update dependency @fluxbase/sdk to ^2026.2.2 (#103) @renovate[bot]
+- **deps:** Update dependency `@fluxbase`/sdk to ^2026.2.2 (#103) @renovate[bot]
 
 
 ### Miscellaneous
@@ -3556,7 +3556,7 @@ hand-edit release sections. See RELEASING.md for the release process.
 
 - **deps:** Update module github.com/mailgun/mailgun-go/v5 to v5.12.0 (#73) @renovate[bot]
 
-- **deps:** Update dependency @fluxbase/sdk to ^2026.2.1 (#74) @renovate[bot]
+- **deps:** Update dependency `@fluxbase`/sdk to ^2026.2.1 (#74) @renovate[bot]
 
 - **deps:** Update dependency react-resizable-panels to ^4.5.8 (#76) @renovate[bot]
 
@@ -4082,7 +4082,7 @@ hand-edit release sections. See RELEASING.md for the release process.
 ### Documentation
 
 
-- Add @fluxbase:namespace annotation to edge functions and jobs guides @claude
+- Add `@fluxbase:namespace` annotation to edge functions and jobs guides @claude
 
 
 ### Features
@@ -4112,9 +4112,9 @@ hand-edit release sections. See RELEASING.md for the release process.
 ### Refactoring
 
 
-- Use consistent @fluxbase: annotation prefix for MCP tools @claude
+- Use consistent `@fluxbase:` annotation prefix for MCP tools @claude
 
-- Remove redundant @fluxbase:mcp-tool/resource type annotations @claude
+- Remove redundant `@fluxbase:mcp-tool`/resource type annotations @claude
 
 - Simplify MCP annotations - all now optional @claude
 

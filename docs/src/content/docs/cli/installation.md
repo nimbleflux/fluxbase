@@ -7,7 +7,7 @@ The Fluxbase CLI (`fluxbase`) provides command-line access to manage your Fluxba
 
 ## Requirements
 
-- macOS, Linux, or Windows
+- macOS or Linux. There is no prebuilt Windows binary; see [Windows](#windows).
 - Network access to your Fluxbase server
 
 No other runtime is needed: the CLI bundles functions and jobs itself. [Deno](https://deno.land/) is optional, and only used to inline `npm:`, `jsr:` and URL packages locally when it is installed (see [Edge Functions](/guides/edge-functions)).
@@ -62,23 +62,7 @@ sudo mv fluxbase-linux-arm64 /usr/local/bin/fluxbase
 
 #### Windows
 
-Download from the [releases page](https://github.com/nimbleflux/fluxbase/releases):
-
-1. Download `fluxbase-windows-amd64.zip`
-2. Extract the archive
-3. Move `fluxbase-windows-amd64.exe` to a directory in your PATH (e.g., `C:\Program Files\Fluxbase\`)
-4. Rename to `fluxbase.exe` for convenience
-
-Or using PowerShell:
-
-```powershell
-# Download and extract
-Invoke-WebRequest -Uri "https://github.com/nimbleflux/fluxbase/releases/latest/download/fluxbase-windows-amd64.zip" -OutFile "fluxbase-windows-amd64.zip"
-Expand-Archive -Path "fluxbase-windows-amd64.zip" -DestinationPath "."
-
-# Move to a directory in PATH (run as Administrator)
-Move-Item -Path "fluxbase-windows-amd64.exe" -Destination "C:\Program Files\Fluxbase\fluxbase.exe"
-```
+No Windows binary is published. Build it from source with [Go](#from-source): `make cli-cross-compile` also produces `build/dist/fluxbase-windows-amd64.exe`.
 
 ### From Source
 
