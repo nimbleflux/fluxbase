@@ -102,6 +102,19 @@ func (h *ChatHandler) runSupervisorTurn(ctx context.Context, chatCtx *ChatContex
 		finalResponse = "I wasn't able to generate a response. Please try again."
 	}
 
+	// Whatever synthesis did with a specialist's proposal — dropped it,
+	// paraphrased it — the reply the client parses must end with the real
+	// block. The suffix reaches a streamed client as one more delta.
+	var proposalSuffix string
+	finalResponse, proposalSuffix = ensureProposalBlock(finalResponse, state.AgentOutputs())
+	if proposalSuffix != "" && state.FinalStreamed() {
+		h.send(chatCtx, ServerMessage{
+			Type:           "content",
+			ConversationID: msg.ConversationID,
+			Delta:          proposalSuffix,
+		})
+	}
+
 	// When the answer was streamed while it was generated (the chatbot has
 	// not opted out of @fluxbase:stream, and the turn was not
 	// investigative), the client already has every word of it. Otherwise it
