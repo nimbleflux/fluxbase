@@ -7,6 +7,31 @@ This file is generated from the conventional-commit history by
 [git-cliff](https://github.com/orhun/git-cliff) at release time — do not
 hand-edit release sections. See RELEASING.md for the release process.
 
+## v2026.12.9 (2026-12-29)
+
+
+### Bug fixes
+
+
+- **ai:** The synthesizer presents the proposal a specialist put up @bartcode
+
+- **ai:** The reply always carries the specialist's proposal block @bartcode
+
+- **ai:** Deliver the routing plan's tasks; the action agent proposes, not asks @bartcode
+
+
+### Documentation
+
+
+- **release:** The CLI is published for linux and darwin @bartcode
+
+
+### Miscellaneous
+
+
+- Update version to 2026.12.8 in deployment files @github-actions[bot]
+
+
 ## v2026.12.8 (2026-12-26)
 
 
