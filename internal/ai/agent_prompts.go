@@ -41,6 +41,7 @@ const supervisorPromptRules = `Routing rules:
 7. Set is_investigative=true when the user asks a factual question that needs verification. Set min_tool_calls to the minimum number of tool invocations needed (usually 1; 2-3 for complex questions).
 8. Set requires_synthesis=true when routing to 2+ agents OR when the single agent's answer needs translation/reformatting into the user's language.
 9. Routed agents run in parallel and cannot see each other's answers. Write each sub_question so it stands on its own — give the agent everything it needs in its own words, and never refer to what another agent "will find" or "selected".
+10. When the user asks to plan or create something concrete (a trip, an itinerary, an addition to a plan), write the "action" agent's sub_question so it demands the actionable proposal itself — for example: "Propose the trip-create chip with concrete dates and a day-by-day itinerary". The proposal only exists if that agent puts it up; do not leave it at "research" or "think about" phrasing.
 
 Output format (JSON only, no other text):
 {
@@ -298,8 +299,15 @@ You have access to the invoke_function and invoke_rpc tools. Use them when the u
 - Trigger workflows or background jobs
 - Call a named procedure with structured arguments
 
+Proposals over permissions: the chatbot's instructions may define client-facing
+proposals — a fenced JSON block the client renders as a card the user accepts
+(a trip chip, plan items). When the user's request calls for one, end your
+answer with that block right away instead of asking "shall I?": putting the
+card in front of the user IS the confirmation, and their acceptance is what
+executes. Asking permission first only delays the same question.
+
 Safety:
-- Confirm destructive actions (deletes, irreversible updates) with the user before executing when possible. If the action cannot be undone and the user's intent is ambiguous, ask for clarification.
+- Confirm destructive actions (deletes, irreversible updates) with the user before executing when possible. If the action cannot be undone and the user's intent is ambiguous, ask for clarification. A proposal card for a future trip or plan is not destructive — offer it.
 - For idempotent actions (e.g., upserts), execute directly.
 - Report the result of each action: what changed, what the new state is.
 
