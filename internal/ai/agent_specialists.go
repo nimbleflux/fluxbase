@@ -32,7 +32,7 @@ func (a *KBAgent) Run(ctx context.Context, state *State) error {
 		a.deps.Sender.SendAgentTransition(ctx, a.deps.ConversationID, AgentTransition{To: "kb"})
 	}
 
-	userMsg := state.UserMessage()
+	userMsg := specialistUserMessage(state, "kb")
 
 	// Build prompt + dynamic context
 	systemPrompt := BuildKBAgentPrompt(chatbot)
@@ -120,7 +120,7 @@ func (a *ActionAgent) Run(ctx context.Context, state *State) error {
 		dynamicContext += fmt.Sprintf("\nTables in scope: %s\n", strings.Join(allowedTables, ", "))
 	}
 
-	userMsg := state.UserMessage()
+	userMsg := specialistUserMessage(state, "action")
 	messages := SpecialistSystemMessages(chatbot, systemPrompt, dynamicContext)
 	messages = append(messages, historyWindow(state.ConversationHistory())...)
 	messages = append(messages, Message{Role: RoleUser, Content: userMsg})
@@ -368,7 +368,7 @@ func (a *ChatAgent) Run(ctx context.Context, state *State) error {
 		dynamicContext += fmt.Sprintf("\nUser's language: %s\n", lang)
 	}
 
-	userMsg := state.UserMessage()
+	userMsg := specialistUserMessage(state, "chat")
 	messages := SpecialistSystemMessages(chatbot, systemPrompt, dynamicContext)
 	messages = append(messages, historyWindow(state.ConversationHistory())...)
 	messages = append(messages, Message{Role: RoleUser, Content: userMsg})

@@ -63,9 +63,9 @@ func (a *SQLAgent) Run(ctx context.Context, state *State) error {
 		dynamicContext += fmt.Sprintf("\nTables in scope for this turn: %s\n", strings.Join(allowedTables, ", "))
 	}
 
-	// Initial message list — supervisor may have provided a sub-question
-	// nudge via state; we use the user's original message by default.
-	userMsg := state.UserMessage()
+	// Initial message list. The routing plan's sub-question for this agent,
+	// when the supervisor wrote one, rides along with the user's message.
+	userMsg := specialistUserMessage(state, "sql")
 	// Seed with recent conversation history so the agent has context
 	// (last 4 messages keeps tokens bounded).
 	messages := SpecialistSystemMessages(chatbot, systemPrompt, dynamicContext)

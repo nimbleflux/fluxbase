@@ -89,11 +89,22 @@ func TestLivePlanTurn_Paris(t *testing.T) {
 			require.NoError(t, graph.Run(ctx, state), "the supervisor graph must complete")
 
 			final := state.FinalResponse()
+			outputs := state.AgentOutputs()
+
+			// Dump the turn before asserting: a missing chip, an empty
+			// specialist, a surprise route — the transcript is the finding.
+			if plan, ok := state.Get(SupervisorPlanKey); ok {
+				supervisorPlan := plan.(*SupervisorPlan)
+				t.Logf("route: %v sub_questions: %q", supervisorPlan.Route, supervisorPlan.SubQuestions)
+			}
+			for _, o := range outputs {
+				t.Logf("--- %s agent output (%d chars) ---\n%s", o.Name, len(o.Content), o.Content)
+			}
+			t.Logf("--- final reply (%d chars) ---\n%s", len(final), final)
 			require.NotEmpty(t, final, "the turn must produce an answer")
 
-			outputs := state.AgentOutputs()
 			chip := livePlanChip(t, outputs)
-			require.NotEmpty(t, chip["start_date"], "the action agent must have proposed a trip chip")
+			require.NotEmpty(t, chip["start_date"], "a specialist must have proposed a trip chip")
 
 			// The deterministic guarantee: whatever synthesis wrote, the
 			// client parses the specialist's proposal out of this reply.
@@ -102,10 +113,12 @@ func TestLivePlanTurn_Paris(t *testing.T) {
 
 			// The model-behavior question: does the prose the user reads
 			// describe the same weekend as the block? Strip fenced blocks
-			// (the proposal itself) and look for the dates in what remains.
+			// (the proposal itself) and look for the block's month and both
+			// day numbers in what remains — prose spells dates as "July
+			// 14–16", never as ISO, so the raw strings never match.
 			prose := stripFencedBlocks(final)
-			startOK := strings.Contains(prose, chip["start_date"])
-			endOK := strings.Contains(prose, chip["end_date"])
+			startOK := proseNamesDate(prose, chip["start_date"])
+			endOK := proseNamesDate(prose, chip["end_date"])
 			if startOK && endOK {
 				agree++
 			}
@@ -237,14 +250,13 @@ func livePlanSearXNG(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// livePlanChip finds the trip-create proposal among the specialists' outputs
-// and returns its dates.
+// livePlanChip finds the trip-create proposal among the specialists'
+// outputs and returns its dates. Any specialist can propose: the chatbot's
+// rule 14 (proactive trip chips) reaches every one of them through the
+// domain prompt, and which one puts up the block varies by model and route.
 func livePlanChip(t *testing.T, outputs []AgentOutput) map[string]string {
 	t.Helper()
 	for _, o := range outputs {
-		if o.Name != "action" {
-			continue
-		}
 		for _, m := range fencedJSONBlock.FindAllStringSubmatch(o.Content, -1) {
 			var probe struct {
 				Target    string          `json:"target"`
@@ -271,4 +283,18 @@ func livePlanChip(t *testing.T, outputs []AgentOutput) map[string]string {
 // prose alone.
 func stripFencedBlocks(content string) string {
 	return regexp.MustCompile("(?s)```.*?```").ReplaceAllString(content, "")
+}
+
+// proseNamesDate reports whether the prose spells a YYYY-MM-DD date the way
+// prose does: its month name and its day number, in any arrangement ("July
+// 14", "14 July", "July 14th"). Numbers are matched whole-word so "16" does
+// not ride along inside other figures.
+func proseNamesDate(prose, iso string) bool {
+	parsed, err := time.Parse("2006-01-02", iso)
+	if err != nil {
+		return strings.Contains(prose, iso)
+	}
+	day := regexp.MustCompile(`\b` + regexp.QuoteMeta(parsed.Format("2")) + `(th|st|nd|rd)?\b`)
+	return strings.Contains(strings.ToLower(prose), strings.ToLower(parsed.Format("January"))) &&
+		day.MatchString(prose)
 }

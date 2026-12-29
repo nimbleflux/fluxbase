@@ -182,7 +182,7 @@ func (a *WebAgent) Run(ctx context.Context, state *State) error {
 			strings.Join(chatbot.WebSearchDomains, ", "))
 	}
 
-	userMsg := state.UserMessage()
+	userMsg := specialistUserMessage(state, "web")
 	messages := SpecialistSystemMessages(chatbot, systemPrompt, dynamicContext)
 	// Wider history window than the default 4: web-search follow-ups often
 	// depend on trip/city context established in earlier turns ("plan my Berlin
