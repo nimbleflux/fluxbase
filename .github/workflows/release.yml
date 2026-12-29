@@ -631,8 +631,16 @@ jobs:
           CHANGELOG: ${{ needs.generate-changelog.outputs.changelog }}
         run: |
           PRERELEASE_FLAG=""
+          DRAFT_FLAG=""
           if [ "${{ needs.get-version.outputs.is_prerelease }}" = "true" ]; then
             PRERELEASE_FLAG="--prerelease"
+            # RCs stay drafts: a published release — even a pre-release —
+            # fires the feed event and watcher notifications this repo's
+            # followers did not ask for on every candidate. The annotated tag
+            # above is pushed either way, so the rc series keeps progressing
+            # and the Docker image tags stay public. Publish an rc by hand
+            # when it needs to be visible.
+            DRAFT_FLAG="--draft"
           fi
 
           VERSION="${{ needs.get-version.outputs.version }}"
@@ -686,7 +694,7 @@ jobs:
             gh release create "$TAG" \
               --title "Release $TAG" \
               --notes-file /tmp/release_notes.md \
-              $PRERELEASE_FLAG
+              $PRERELEASE_FLAG $DRAFT_FLAG
           fi
 
       - name: Dry-run summary
