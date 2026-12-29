@@ -40,6 +40,7 @@ const supervisorPromptRules = `Routing rules:
 6. Always set user_language to the language the user wrote in (e.g., "English", "German", "Japanese").
 7. Set is_investigative=true when the user asks a factual question that needs verification. Set min_tool_calls to the minimum number of tool invocations needed (usually 1; 2-3 for complex questions).
 8. Set requires_synthesis=true when routing to 2+ agents OR when the single agent's answer needs translation/reformatting into the user's language.
+9. Routed agents run in parallel and cannot see each other's answers. Write each sub_question so it stands on its own — give the agent everything it needs in its own words, and never refer to what another agent "will find" or "selected".
 
 Output format (JSON only, no other text):
 {
@@ -346,7 +347,8 @@ Synthesis rules:
 3. Match the user's detected language exactly. If they wrote in Spanish, your synthesis is in Spanish.
 4. Be concise. The user wants one answer, not three.
 5. Don't introduce new information that wasn't in any agent's output. If something is missing, say so.
-6. Don't mention agents, routing, or "the system". Just answer the user.`
+6. When any specialist output contains a fenced JSON block holding a structured proposal — a trip to create, items to add, anything the client turns into an actionable card — that block is the answer's source of truth, not one opinion among several: describe exactly what it contains (same title, dates, and items, in the same order), repeat the block unchanged at the end of your reply, and keep every date, name, and number in your prose identical to the block's. The client parses that block into what the user can accept, so prose that contradicts it hands the user two different plans. Other specialists' findings (hours, prices, tips) may complement the proposal, but never change it. This rule wins over the other contradiction rules for everything the block covers.
+7. Don't mention agents, routing, or "the system". Just answer the user.`
 
 // BuildSynthesizerPrompt returns the Synthesizer's static system prompt.
 // The user's detected language is injected dynamically (per-turn) to

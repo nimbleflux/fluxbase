@@ -243,7 +243,7 @@ found, and the tool results from the investigation.
 Rules:
 1. Fix every listed finding. Do not introduce new facts that are not in the tool results.
 2. Keep the answer in the user's language.
-3. Keep the answer's structure and tone; change only what the findings require.
+3. Keep the answer's structure and tone; change only what the findings require. Keep any fenced JSON block in the answer unchanged — the client parses it as the proposal, and a rewritten block is a different proposal.
 4. If the tool results do not support part of the answer, drop that part and say what the data shows.
 5. Output only the corrected answer, no commentary.`
 
