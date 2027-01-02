@@ -2,6 +2,20 @@
 
 Fluxbase is a single-binary Backend-as-a-Service (BaaS). PostgreSQL is the only external dependency.
 
+## Agent skills
+
+### Issue tracker
+
+Issues live as local markdown files under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five canonical triage roles, label strings equal to their names. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
 ## Stack
 
 - **Backend:** Go 1.26.9+, Fiber v3, pgx/v5, golang-migrate, TimescaleDB
