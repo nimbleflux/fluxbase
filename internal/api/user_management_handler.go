@@ -139,15 +139,29 @@ func (h *UserManagementHandler) InviteUser(c fiber.Ctx) error {
 		return err
 	}
 
-	if err := h.requireService(c); err != nil {
-		return err
-	}
-
 	userType := c.Query("type", "app")
 
-	if req.TenantID == "" {
-		tenantID := middleware.GetTenantID(c)
-		req.TenantID = tenantID
+	// Role assignment is gated by the caller's privilege; runs before
+	// requireService so the policy holds regardless of service availability.
+	inviterRole, _ := GetUserRole(c)
+	isInstanceAdmin := IsInstanceAdmin(c)
+	effectiveRole, err := auth.AuthorizeInviteRole(userType, inviterRole, isInstanceAdmin, req.Role)
+	if err != nil {
+		if errors.Is(err, auth.ErrRoleEscalationForbidden) {
+			return SendForbidden(c, err.Error(), ErrCodeInsufficientPermissions)
+		}
+		return SendBadRequest(c, err.Error(), ErrCodeInvalidRole)
+	}
+	req.Role = effectiveRole
+
+	// Instance-level callers may target any tenant; everyone else is bound
+	// to their own tenant context.
+	if req.TenantID == "" || !auth.CallerIsInstanceLevel(inviterRole, isInstanceAdmin) {
+		req.TenantID = middleware.GetTenantID(c)
+	}
+
+	if err := h.requireService(c); err != nil {
+		return err
 	}
 
 	resp, err := h.userMgmtService.InviteUser(c.RequestCtx(), req, userType)

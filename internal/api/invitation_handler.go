@@ -126,17 +126,17 @@ func (h *InvitationHandler) CreateInvitation(c fiber.Ctx) error {
 		return err
 	}
 
-	if err := auth.ValidateDashboardRole(req.Role); err != nil {
+	// Only instance-level callers may mint privileged invitations; the
+	// public accept endpoint applies the stored role to a fresh
+	// platform.users row.
+	inviterRole, _ := GetUserRole(c)
+	isInstanceAdmin := IsInstanceAdmin(c)
+	effectiveRole, err := auth.AuthorizeInvitationRole(inviterRole, isInstanceAdmin, req.Role)
+	if err != nil {
+		if errors.Is(err, auth.ErrRoleEscalationForbidden) {
+			return SendForbidden(c, err.Error(), ErrCodeInsufficientPermissions)
+		}
 		return SendBadRequest(c, err.Error(), ErrCodeInvalidRole)
-	}
-
-	inviterRole, ok := c.Locals("user_role").(string)
-	if !ok {
-		return SendUnauthorized(c, "User role not found", ErrCodeAuthRequired)
-	}
-
-	if req.Role == "tenant_admin" && inviterRole != "instance_admin" {
-		return SendForbidden(c, "Only instance_admin can invite tenant_admin users", ErrCodeInsufficientPermissions)
 	}
 
 	if err := h.requireInvitationService(c); err != nil {
@@ -148,7 +148,7 @@ func (h *InvitationHandler) CreateInvitation(c fiber.Ctx) error {
 		expiryDuration = time.Duration(req.ExpiryDuration) * time.Second
 	}
 
-	invitation, err := h.invitationService.CreateInvitation(ctx, req.Email, req.Role, &inviterUUID, expiryDuration)
+	invitation, err := h.invitationService.CreateInvitation(ctx, req.Email, effectiveRole, &inviterUUID, expiryDuration)
 	if err != nil {
 		return SendInternalError(c, "Failed to create invitation")
 	}
@@ -238,6 +238,27 @@ func (h *InvitationHandler) AcceptInvitation(c fiber.Ctx) error {
 		return SendError(c, invitationErrorStatus(err), invitationErrorDetails(err))
 	}
 
+	// The accept endpoint is public: re-validate the stored role and apply
+	// privileged roles only while the inviter still holds instance-admin
+	// privileges.
+	if err := auth.ValidateDashboardRole(invitation.Role); err != nil {
+		return SendBadRequest(c, "Invitation has an invalid role", ErrCodeInvalidRole)
+	}
+	if auth.InvitationRequiresAdminApproval(invitation.Role) {
+		if invitation.InvitedBy == nil {
+			return SendForbidden(c, "Invitation approver no longer exists", ErrCodeInsufficientPermissions)
+		}
+		var inviterRole string
+		var inviterActive bool
+		err := h.dashboardAuth.GetDB().QueryRow(ctx,
+			`SELECT role, is_active FROM platform.users WHERE id = $1`,
+			*invitation.InvitedBy,
+		).Scan(&inviterRole, &inviterActive)
+		if err != nil || !inviterActive || inviterRole != "instance_admin" {
+			return SendForbidden(c, "Invitation approver is no longer authorized to grant this role", ErrCodeInsufficientPermissions)
+		}
+	}
+
 	_, err = h.dashboardAuth.GetDB().Exec(ctx, "SET LOCAL app.invitation_token = $1", token)
 	if err != nil {
 		return SendInternalError(c, "Failed to set session context")
@@ -288,7 +309,19 @@ func (h *InvitationHandler) ListInvitations(c fiber.Ctx) error {
 		return err
 	}
 
-	invitations, err := h.invitationService.ListInvitations(ctx, includeAccepted, includeExpired)
+	// Instance-wide listing is an instance-level capability; other callers
+	// only see invitations they issued themselves.
+	inviterRole, _ := GetUserRole(c)
+	var inviterFilter *uuid.UUID
+	if !auth.CallerIsInstanceLevel(inviterRole, IsInstanceAdmin(c)) {
+		inviterID, err := uuid.Parse(middleware.GetUserID(c))
+		if err != nil {
+			return SendUnauthorized(c, "User not authenticated", ErrCodeAuthRequired)
+		}
+		inviterFilter = &inviterID
+	}
+
+	invitations, err := h.invitationService.ListInvitations(ctx, includeAccepted, includeExpired, inviterFilter)
 	if err != nil {
 		return SendInternalError(c, "Failed to list invitations")
 	}

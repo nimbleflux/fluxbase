@@ -261,6 +261,21 @@ CREATE INDEX IF NOT EXISTS idx_auth_users_totp_enabled ON users (totp_enabled) W
 CREATE INDEX IF NOT EXISTS idx_auth_users_user_metadata ON users USING gin (user_metadata);
 
 --
+-- Name: users; Type: CONSTRAINT; Schema: -; Owner: -
+--
+-- Role CHECK: sign-in mints the JWT from this column verbatim, so
+-- "service_role" and "instance_admin" must never be written here. Legacy
+-- rows with out-of-set values are demoted to 'authenticated' before the
+-- (idempotently re-applied) constraint lands.
+
+UPDATE users SET role = 'authenticated'
+WHERE role IS NOT NULL
+  AND role NOT IN ('anon', 'authenticated', 'user', 'tenant_admin', 'admin', 'service_role', 'tenant_service');
+
+ALTER TABLE users ADD CONSTRAINT users_role_check
+CHECK (role IS NULL OR role IN ('anon', 'authenticated', 'user', 'tenant_admin', 'admin', 'service_role', 'tenant_service'));
+
+--
 -- Name: users; Type: RLS; Schema: -; Owner: -
 --
 

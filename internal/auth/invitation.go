@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -354,8 +355,10 @@ func (s *InvitationService) GetInvitationByEmail(ctx context.Context, email stri
 	return invitations, err
 }
 
-// ListInvitations retrieves all invitations (for admin panel)
-func (s *InvitationService) ListInvitations(ctx context.Context, includeAccepted, includeExpired bool) ([]InvitationToken, error) {
+// ListInvitations retrieves invitations for the admin panel. A non-nil
+// inviterFilter restricts results to invitations issued by that user (used
+// for callers without instance-wide privileges).
+func (s *InvitationService) ListInvitations(ctx context.Context, includeAccepted, includeExpired bool, inviterFilter *uuid.UUID) ([]InvitationToken, error) {
 	query := `
 		SELECT id, email, token, token_hash, role, tenant_id, invited_by, expires_at, accepted, accepted_at, created_at
 		FROM platform.invitation_tokens
@@ -363,6 +366,11 @@ func (s *InvitationService) ListInvitations(ctx context.Context, includeAccepted
 	`
 
 	args := []interface{}{}
+
+	if inviterFilter != nil {
+		args = append(args, *inviterFilter)
+		query += fmt.Sprintf(" AND invited_by = $%d", len(args))
+	}
 
 	if !includeAccepted {
 		query += " AND accepted = false"
