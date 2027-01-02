@@ -146,7 +146,7 @@ func ValidateOTPContact(email, phone *string) error {
 }
 
 // ValidDashboardRoles contains the valid roles for dashboard users
-var ValidDashboardRoles = []string{"instance_admin", "tenant_admin"}
+var ValidDashboardRoles = []string{"instance_admin", "tenant_admin", "dashboard_user"}
 
 // ValidateDashboardRole validates that a role is valid for dashboard users
 func ValidateDashboardRole(role string) error {

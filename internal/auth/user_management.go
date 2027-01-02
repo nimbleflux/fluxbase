@@ -327,13 +327,20 @@ type InviteUserResponse struct {
 
 // InviteUser creates a new user and either sends them an invite email or returns a temp password
 func (s *UserManagementService) InviteUser(ctx context.Context, req InviteUserRequest, userType string) (*InviteUserResponse, error) {
-	// Validate role - for platform/dashboard users, default to instance_admin
+	// Default roles: app users get the plain user role, platform (dashboard)
+	// users get the least-privileged dashboard role.
 	if req.Role == "" {
 		if userType == "platform" {
-			req.Role = "instance_admin"
+			req.Role = "dashboard_user"
 		} else {
 			req.Role = "user"
 		}
+	}
+
+	// Service-side allowlist: auth.users accounts may never hold
+	// service_role/instance_admin roles.
+	if err := ValidateInviteRole(userType, req.Role); err != nil {
+		return nil, err
 	}
 
 	// Use provided password or generate a temporary one
@@ -428,6 +435,11 @@ func (s *UserManagementService) InviteUser(ctx context.Context, req InviteUserRe
 
 // UpdateUserRole updates a user's role
 func (s *UserManagementService) UpdateUserRole(ctx context.Context, userID string, newRole string, userType string) (*User, error) {
+	// Allowlist the role value; app accounts may never hold
+	// service_role/instance_admin roles.
+	if err := ValidateManagedUserRole(userType, newRole); err != nil {
+		return nil, err
+	}
 	req := UpdateUserRequest{
 		Role: &newRole,
 	}

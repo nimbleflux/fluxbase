@@ -2,6 +2,20 @@
 
 Fluxbase is a single-binary Backend-as-a-Service (BaaS). PostgreSQL is the only external dependency.
 
+## Agent skills
+
+### Issue tracker
+
+Issues live as local markdown files under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five canonical triage roles, label strings equal to their names. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
 ## Stack
 
 - **Backend:** Go 1.26.9+, Fiber v3, pgx/v5, golang-migrate, TimescaleDB
@@ -555,6 +569,7 @@ Git pre-commit hooks automatically run:
 - **Edge function env vars**: `internal/runtime/env.go` blocks sensitive vars (`FLUXBASE_DATABASE_URL`, `FLUXBASE_AUTH_JWT_SECRET`, email API keys, etc.) from being passed to Deno functions
 - **Function update columns**: `internal/functions/storage.go` uses a whitelist (`allowedFunctionColumns`) to prevent overwriting protected columns (`id`, `tenant_id`, `created_at`, `updated_at`)
 - **SECURITY DEFINER functions**: EXECUTE defaults to PUBLIC, and definer rights bypass RLS. Functions that read tenant-scoped rows by id and have no policy or server caller are revoked from PUBLIC in the schema files (`ai.sql`: `can_access_document`/`search_chatbot_knowledge`/`search_chunks`; `platform.sql`: `get_setting`/`get_all_settings`) and granted to `service_role, tenant_service`. A new definer function needs the same treatment, or any authenticated user's SQL (chat `execute_sql`, RPC) can read across tenants by uuid. Regression test: `test/e2e/definer_privileges_test.go` (a role with only `authenticated` must be refused — the shared RLS test user inherits every service role and cannot emulate a plain user).
+- **Admin invite/invitation role assignment**: requested roles are never taken verbatim from the request body — `internal/auth/role_policy.go` (`AuthorizeInviteRole`/`AuthorizeInvitationRole`) compares them against the caller's privilege. `tenant_admin` callers may only create plain accounts (`authenticated` app users, `dashboard_user` dashboard accounts); `instance_admin`/`tenant_admin` roles require an instance-level caller; `service_role` and `instance_admin` are never assignable to `auth.users` (a sign-in mints the JWT from `auth.users.role` verbatim, `service_role` bypasses all role checks, and the middleware treats an `instance_admin` JWT as a platform token). DB backstop: CHECK constraints `users_role_check` (`auth.sql`) and `invitation_tokens_role_check` (`platform.sql`); `AcceptInvitation` re-validates that the inviter still holds `instance_admin` before applying a privileged role. A new role value must be added to both the policy allowlists and the CHECK sets. Regression tests: `internal/auth/role_policy_test.go`, `internal/api/invite_role_gate_test.go`.
 
 ### Database Connection Safety
 

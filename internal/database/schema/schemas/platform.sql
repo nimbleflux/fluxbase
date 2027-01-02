@@ -925,6 +925,20 @@ CREATE INDEX IF NOT EXISTS idx_dashboard_invitation_tokens_token ON invitation_t
 CREATE INDEX IF NOT EXISTS idx_dashboard_invitation_tokens_token_hash ON invitation_tokens (token_hash) WHERE token_hash IS NOT NULL;
 
 --
+-- Name: invitation_tokens; Type: CONSTRAINT; Schema: -; Owner: -
+--
+-- Role CHECK: the public accept endpoint applies this column to
+-- platform.users.role verbatim, so it must stay within the same CHECK set as
+-- platform_users_role_check. Out-of-set legacy rows are reset to
+-- 'dashboard_user' before the (idempotently re-applied) constraint lands.
+
+UPDATE invitation_tokens SET role = 'dashboard_user'
+WHERE role NOT IN ('instance_admin', 'tenant_admin', 'dashboard_user');
+
+ALTER TABLE invitation_tokens ADD CONSTRAINT invitation_tokens_role_check
+CHECK (role IN ('instance_admin', 'tenant_admin', 'dashboard_user'));
+
+--
 -- Name: idx_dashboard_invitation_tokens_tenant_id; Type: INDEX; Schema: -; Owner: -
 --
 
