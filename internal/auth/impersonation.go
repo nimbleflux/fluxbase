@@ -250,21 +250,23 @@ func (s *ImpersonationService) verifyAdminOrTenantAdmin(ctx context.Context, adm
 	if err != nil {
 		log.Debug().Err(err).Str("admin_user_id", adminUserID).Msg("Failed to check platform.users")
 	} else if count > 0 {
-		if tenantID == "" {
-			return nil
-		}
-
 		var role string
 		err := database.WrapWithServiceRole(ctx, s.db, func(tx pgx.Tx) error {
 			return tx.QueryRow(ctx, `
 				SELECT role FROM platform.users WHERE id = $1
 			`, adminUserID).Scan(&role)
 		})
-		if err == nil && role == "instance_admin" {
+		if err != nil {
+			log.Debug().Err(err).Str("admin_user_id", adminUserID).Msg("Failed to read platform.users role")
+		} else if role == "instance_admin" {
 			return nil
+		} else if tenantID == "" {
+			// A tenant-less token is an instance-wide credential; only
+			// instance admins may mint one.
+			return ErrNotAdmin
+		} else {
+			return s.verifyTenantAssignment(ctx, adminUserID, tenantID)
 		}
-
-		return s.verifyTenantAssignment(ctx, adminUserID, tenantID)
 	}
 
 	adminUser, err := s.userRepo.GetByID(ctx, adminUserID)
