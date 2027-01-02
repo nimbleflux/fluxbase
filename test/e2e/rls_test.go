@@ -998,23 +998,13 @@ func TestRLSRoleMapping(t *testing.T) {
 			expectedDBRole: "authenticated",
 		},
 		{
-			name:           "instance_admin maps to authenticated",
-			appRole:        "instance_admin",
-			expectedDBRole: "authenticated",
-		},
-		{
 			name:           "user maps to authenticated",
 			appRole:        "user",
 			expectedDBRole: "authenticated",
 		},
 		{
-			name:           "moderator maps to authenticated",
-			appRole:        "moderator",
-			expectedDBRole: "authenticated",
-		},
-		{
-			name:           "custom_role maps to authenticated",
-			appRole:        "custom_role",
+			name:           "tenant_admin maps to authenticated",
+			appRole:        "tenant_admin",
 			expectedDBRole: "authenticated",
 		},
 	}
@@ -1218,4 +1208,20 @@ func TestRLSHybridApproachDefenseInDepth(t *testing.T) {
 	tc.ExecuteSQLAsSuperuser("DROP TABLE IF EXISTS public.sensitive_data CASCADE")
 
 	t.Log("✓ Hybrid approach (SET ROLE + JWT claims) provides defense-in-depth security")
+}
+
+// The users_role_check constraint forbids storing roles outside the known
+// set in auth.users — a sign-in mints the JWT from this column verbatim, so
+// an "instance_admin" row here would be indistinguishable from a platform
+// token.
+func TestRLSUserRoleConstraint_ForbiddenRolesRejected(t *testing.T) {
+	tc := test.NewTestContext(t)
+
+	for _, role := range []string{"instance_admin", "moderator", "custom_role"} {
+		err := tc.ExecuteSQLAsSuperuserWithError(fmt.Sprintf(
+			`INSERT INTO auth.users (email, password_hash, email_verified, role)
+			 VALUES ('%s', 'x', true, '%s')`, test.E2ETestEmailWithSuffix("constraint-"+role), role))
+		require.Error(t, err, "role %q must be rejected by users_role_check", role)
+		require.Contains(t, err.Error(), "users_role_check")
+	}
 }

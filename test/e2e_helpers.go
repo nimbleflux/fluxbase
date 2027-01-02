@@ -1633,6 +1633,31 @@ func (tc *TestContext) ExecuteSQLAsSuperuser(sql string, args ...interface{}) {
 	}
 }
 
+// ExecuteSQLAsSuperuserWithError executes SQL as the superuser and returns
+// the raw error instead of failing the test.
+func (tc *TestContext) ExecuteSQLAsSuperuserWithError(sql string, args ...interface{}) error {
+	ctx := context.Background()
+
+	pool, err := tc.getSuperuserPool(ctx)
+	if err != nil {
+		return err
+	}
+
+	statements := splitSQLStatements(sql)
+	paramRE := regexp.MustCompile(`\$[1-9][0-9]*`)
+	for _, stmt := range statements {
+		if len(args) > 0 && paramRE.MatchString(stmt) {
+			_, err = pool.Exec(ctx, stmt, args...)
+		} else {
+			_, err = pool.Exec(ctx, stmt)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // splitSQLStatements splits a multi-statement SQL string into individual statements.
 // It handles semicolons inside dollar-quoted strings and strips whitespace.
 func splitSQLStatements(sql string) []string {

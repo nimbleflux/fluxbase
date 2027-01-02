@@ -14,6 +14,13 @@ import (
 func setupInvitationHashTest(t *testing.T) *test.TestContext {
 	tc := test.NewTestContext(t)
 	tc.EnsureAuthSchema()
+	// These tests only need the default tenant to exist; don't rely on
+	// another test having created it earlier in the suite.
+	tc.ExecuteSQLAsSuperuser(`
+		INSERT INTO platform.tenants (slug, name, is_default, status)
+		VALUES ('default', 'Default', true, 'active')
+		ON CONFLICT (slug) DO NOTHING
+	`)
 	tc.ExecuteSQL("DELETE FROM platform.invitation_tokens WHERE email LIKE 'e2e-invite-%'")
 	return tc
 }
@@ -77,7 +84,7 @@ func TestInvitationLazyMigration(t *testing.T) {
 
 	tc.ExecuteSQLAsSuperuser(fmt.Sprintf(
 		`INSERT INTO platform.invitation_tokens (id, tenant_id, email, token, token_hash, role, invited_by, expires_at, accepted, created_at)
-		 VALUES (gen_random_uuid(), '%s', '%s', '%s', NULL, 'viewer', NULL, NOW() + INTERVAL '7 days', false, NOW())`,
+		 VALUES (gen_random_uuid(), '%s', '%s', '%s', NULL, 'dashboard_user', NULL, NOW() + INTERVAL '7 days', false, NOW())`,
 		tenantID, legacyEmail, legacyToken,
 	))
 
