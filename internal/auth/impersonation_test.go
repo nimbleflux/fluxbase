@@ -1,10 +1,13 @@
 package auth
 
 import (
+	"context"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestImpersonationConstants(t *testing.T) {
@@ -653,4 +656,77 @@ func TestImpersonationSession_JTIFields(t *testing.T) {
 		assert.Empty(t, session.AccessTokenJTI)
 		assert.Empty(t, session.RefreshTokenJTI)
 	})
+}
+
+// insertImpersonationAdmin creates a platform user with the given role and
+// removes it when the test ends.
+func insertImpersonationAdmin(t *testing.T, role string) uuid.UUID {
+	t.Helper()
+
+	if testing.Short() {
+		t.Skip("Skipping integration test in short mode")
+	}
+
+	var userID uuid.UUID
+	err := sharedTestDB.QueryRow(context.Background(), `
+		INSERT INTO platform.users (email, password_hash, full_name, role, email_verified)
+		VALUES ($1, 'x', 'Impersonation Test', $2, TRUE)
+		RETURNING id
+	`, "impersonation-"+uuid.NewString()+"@example.com", role).Scan(&userID)
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		_, _ = sharedTestDB.Exec(context.Background(), `DELETE FROM platform.users WHERE id = $1`, userID)
+	})
+	return userID
+}
+
+// A tenant-less service token is an instance-wide credential, so only
+// instance admins may mint one — a tenant_admin (or any other dashboard
+// user) reaching the endpoint without a tenant context must be refused.
+func TestVerifyAdminOrTenantAdmin_TenantlessRequiresInstanceAdmin(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping integration test in short mode")
+	}
+
+	svc := NewImpersonationService(NewImpersonationRepository(sharedTestDB), NewUserRepository(sharedTestDB), nil, sharedTestDB)
+	ctx := context.Background()
+
+	instanceAdmin := insertImpersonationAdmin(t, "instance_admin")
+	tenantAdmin := insertImpersonationAdmin(t, "tenant_admin")
+	plainUser := insertImpersonationAdmin(t, "dashboard_user")
+
+	require.NoError(t, svc.verifyAdminOrTenantAdmin(ctx, instanceAdmin.String(), ""), "instance admin may mint tenant-less")
+	require.ErrorIs(t, svc.verifyAdminOrTenantAdmin(ctx, tenantAdmin.String(), ""), ErrNotAdmin, "tenant admin must not mint tenant-less")
+	require.ErrorIs(t, svc.verifyAdminOrTenantAdmin(ctx, plainUser.String(), ""), ErrNotAdmin, "plain dashboard user must not mint tenant-less")
+}
+
+// With an explicit tenant the existing tenant-admin assignment path applies.
+func TestVerifyAdminOrTenantAdmin_TenantScopedAssignment(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping integration test in short mode")
+	}
+
+	svc := NewImpersonationService(NewImpersonationRepository(sharedTestDB), NewUserRepository(sharedTestDB), nil, sharedTestDB)
+	ctx := context.Background()
+
+	tenantAdmin := insertImpersonationAdmin(t, "tenant_admin")
+
+	var tenantID uuid.UUID
+	err := sharedTestDB.QueryRow(ctx, `
+		INSERT INTO platform.tenants (name, slug)
+		VALUES ('Impersonation Test Tenant', $1)
+		RETURNING id
+	`, "imp-test-"+uuid.NewString()).Scan(&tenantID)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = sharedTestDB.Exec(ctx, `DELETE FROM platform.tenants WHERE id = $1`, tenantID)
+	})
+
+	_, err = sharedTestDB.Exec(ctx,
+		`INSERT INTO platform.tenant_admin_assignments (user_id, tenant_id) VALUES ($1, $2)`,
+		tenantAdmin, tenantID)
+	require.NoError(t, err)
+
+	require.NoError(t, svc.verifyAdminOrTenantAdmin(ctx, tenantAdmin.String(), tenantID.String()))
 }
