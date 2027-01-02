@@ -4,7 +4,7 @@
 # This Dockerfile generates TypeDoc API documentation from the SDK source files
 # and builds the complete documentation site.
 
-FROM oven/bun:1.4.5-debian@sha256:3dddea58e1f8f2240eca906b023fedb944f9a8352515a35309fd0c879fe00aaa AS builder
+FROM oven/bun:1.5.0-debian@sha256:5093ee12bc622d7a9bff71ead39a6f248e68d4161646ed6a208daa9464464709 AS builder
 
 WORKDIR /app
 
@@ -48,7 +48,7 @@ RUN cd docs && bun run build
 # Production image - serve with nginx
 # Pinned to 1.31.9: contains the fix for the HTTP/2 integer-underflow RCE
 # (CVE-2026-123007, fixed in 1.30.7/1.31.9). Revisit the pin when bumping.
-FROM nginx:1.31.9-alpine AS runner
+FROM nginx:1.31.11-alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8 AS runner
 
 # Create necessary directories with correct permissions for non-root user
 RUN mkdir -p /tmp/client_temp /tmp/proxy_temp /tmp/fastcgi_temp /tmp/uwsgi_temp /tmp/scgi_temp \
