@@ -334,6 +334,9 @@ func (h *ServiceKeyHandler) UpdateServiceKey(c fiber.Ctx) error {
 		return SendInternalError(c, "Database connection not initialized")
 	}
 
+	tenantFilter, tenantArgs := tenantFilterForServiceKey(c, 9)
+	args := []interface{}{req.Name, req.Description, req.Scopes, req.AllowedNamespaces, req.Enabled, req.RateLimitPerMinute, req.RateLimitPerHour, id}
+	args = append(args, tenantArgs...)
 	result, err := pool.Exec(c.RequestCtx(), `
 		UPDATE auth.service_keys
 		SET name = COALESCE($1, name),
@@ -344,8 +347,8 @@ func (h *ServiceKeyHandler) UpdateServiceKey(c fiber.Ctx) error {
 		    rate_limit_per_minute = COALESCE($6, rate_limit_per_minute),
 		    rate_limit_per_hour = COALESCE($7, rate_limit_per_hour),
 		    updated_at = NOW()
-		WHERE id = $8
-	`, req.Name, req.Description, req.Scopes, req.AllowedNamespaces, req.Enabled, req.RateLimitPerMinute, req.RateLimitPerHour, id)
+		WHERE id = $8`+tenantFilter+`
+	`, args...)
 	if err != nil {
 		log.Error().Err(err).Msg("Failed to update service key")
 		return SendInternalError(c, "Failed to update service key")
@@ -497,6 +500,8 @@ func (h *ServiceKeyHandler) RevokeServiceKey(c fiber.Ctx) error {
 	}
 	defer func() { _ = tx.Rollback(c.RequestCtx()) }()
 
+	revokeFilter, revokeArgs := tenantFilterForServiceKey(c, 4)
+	revokeArgs = append([]interface{}{userID, reason, id}, revokeArgs...)
 	var keyPrefix string
 	err = tx.QueryRow(c.RequestCtx(), `
 		UPDATE auth.service_keys
@@ -504,9 +509,9 @@ func (h *ServiceKeyHandler) RevokeServiceKey(c fiber.Ctx) error {
 		    revoked_by = $1,
 		    revocation_reason = $2,
 		    enabled = false
-		WHERE id = $3
+		WHERE id = $3`+revokeFilter+`
 		RETURNING key_prefix
-	`, userID, reason, id).Scan(&keyPrefix)
+	`, revokeArgs...).Scan(&keyPrefix)
 	if err != nil {
 		return SendNotFound(c, "Service key not found")
 	}
@@ -550,12 +555,14 @@ func (h *ServiceKeyHandler) DeprecateServiceKey(c fiber.Ctx) error {
 		return SendInternalError(c, "Database connection not initialized")
 	}
 
+	deprecateFilter, deprecateArgs := tenantFilterForServiceKey(c, 3)
+	deprecateArgs = append([]interface{}{gracePeriodEndsAt, id}, deprecateArgs...)
 	result, err := pool.Exec(c.RequestCtx(), `
 		UPDATE auth.service_keys
 		SET deprecated_at = NOW(),
 		    grace_period_ends_at = $1
-		WHERE id = $2
-	`, gracePeriodEndsAt, id)
+		WHERE id = $2`+deprecateFilter+`
+	`, deprecateArgs...)
 	if err != nil {
 		log.Error().Err(err).Msg("Failed to deprecate service key")
 		return SendInternalError(c, "Failed to deprecate service key")
@@ -586,13 +593,15 @@ func (h *ServiceKeyHandler) RotateServiceKey(c fiber.Ctx) error {
 		return SendInternalError(c, "Database connection not initialized")
 	}
 
+	rotateFilter, rotateArgs := tenantFilterForServiceKey(c, 2)
+	rotateArgs = append([]interface{}{oldID}, rotateArgs...)
 	var oldKey ServiceKey
 	err = pool.QueryRow(c.RequestCtx(), `
 		SELECT id, name, description, key_prefix, COALESCE(key_type, 'service'), scopes, allowed_namespaces,
 		       rate_limit_per_minute, rate_limit_per_hour, expires_at
 		FROM auth.service_keys
-		WHERE id = $1
-	`, oldID).Scan(
+		WHERE id = $1`+rotateFilter+`
+	`, rotateArgs...).Scan(
 		&oldKey.ID, &oldKey.Name, &oldKey.Description, &oldKey.KeyPrefix, &oldKey.KeyType,
 		&oldKey.Scopes, &oldKey.AllowedNamespaces, &oldKey.RateLimitPerMinute, &oldKey.RateLimitPerHour, &oldKey.ExpiresAt,
 	)
@@ -651,8 +660,8 @@ func (h *ServiceKeyHandler) RotateServiceKey(c fiber.Ctx) error {
 		UPDATE auth.service_keys
 		SET deprecated_at = NOW(),
 		    replaced_by = $1
-		WHERE id = $2
-	`, newID, oldID)
+		WHERE id = $2`+rotateFilter+`
+	`, append([]interface{}{newID, oldID}, rotateArgs...)...)
 	if err != nil {
 		log.Error().Err(err).Msg("Failed to deprecate old service key")
 		return SendInternalError(c, "Failed to deprecate old key")
@@ -718,12 +727,17 @@ func (h *ServiceKeyHandler) GetRevocationHistory(c fiber.Ctx) error {
 		return SendInternalError(c, "Database connection not initialized")
 	}
 
-	rows, err := pool.Query(c.RequestCtx(), `
-		SELECT id, key_id, key_prefix, revoked_by, reason, revocation_type, created_at, tenant_id
-		FROM auth.service_key_revocations
-		WHERE key_id = $1
-		ORDER BY created_at DESC
-	`, id)
+	historyQuery := `
+		SELECT rev.id, rev.key_id, rev.key_prefix, rev.revoked_by, rev.reason, rev.revocation_type, rev.created_at, rev.tenant_id
+		FROM auth.service_key_revocations rev
+		JOIN auth.service_keys sk ON sk.id = rev.key_id
+		WHERE rev.key_id = $1`
+	historyArgs := []interface{}{id}
+	if tenantID := middleware.GetTenantID(c); tenantID != "" {
+		historyQuery += " AND sk.tenant_id = $2"
+		historyArgs = append(historyArgs, uuid.MustParse(tenantID))
+	}
+	rows, err := pool.Query(c.RequestCtx(), historyQuery, historyArgs...)
 	if err != nil {
 		log.Error().Err(err).Msg("Failed to fetch service key revocation history")
 		return SendInternalError(c, "Failed to fetch revocation history")
