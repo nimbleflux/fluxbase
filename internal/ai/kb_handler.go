@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -261,6 +262,21 @@ func (h *KnowledgeBaseHandler) ListChatbotKnowledgeBases(c fiber.Ctx) error {
 	})
 }
 
+// requireKBLinkAccess ensures the caller has access to the knowledge base
+// being linked, updated or unlinked; principals without a user identity are
+// refused because link management is a user operation.
+func (h *KnowledgeBaseHandler) requireKBLinkAccess(c fiber.Ctx, ctx context.Context, kbID string) error {
+	userID := middleware.GetUserID(c)
+	if userID == "" {
+		return fiber.NewError(fiber.StatusForbidden, "User identity required")
+	}
+	allowed, err := h.storage.CheckKBPermission(ctx, kbID, userID, string(KBPermissionViewer))
+	if err != nil || !allowed {
+		return fiber.NewError(fiber.StatusForbidden, "Knowledge base not accessible")
+	}
+	return nil
+}
+
 // LinkKnowledgeBase links a knowledge base to a chatbot
 // POST /api/v1/admin/ai/chatbots/:id/knowledge-bases
 func (h *KnowledgeBaseHandler) LinkKnowledgeBase(c fiber.Ctx) error {
@@ -284,6 +300,10 @@ func (h *KnowledgeBaseHandler) LinkKnowledgeBase(c fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"error": "Knowledge base ID is required",
 		})
+	}
+
+	if err := h.requireKBLinkAccess(c, ctx, req.KnowledgeBaseID); err != nil {
+		return err
 	}
 
 	// Set defaults
@@ -343,6 +363,10 @@ func (h *KnowledgeBaseHandler) UpdateChatbotKnowledgeBase(c fiber.Ctx) error {
 		})
 	}
 
+	if err := h.requireKBLinkAccess(c, ctx, kbID); err != nil {
+		return err
+	}
+
 	var req UpdateChatbotKnowledgeBaseRequest
 	if err := c.Bind().Body(&req); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
@@ -395,6 +419,10 @@ func (h *KnowledgeBaseHandler) UnlinkKnowledgeBase(c fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"error": "Chatbot ID and knowledge base ID are required",
 		})
+	}
+
+	if err := h.requireKBLinkAccess(c, ctx, kbID); err != nil {
+		return err
 	}
 
 	err := h.storage.UnlinkChatbotKnowledgeBase(ctx, chatbotID, kbID)
