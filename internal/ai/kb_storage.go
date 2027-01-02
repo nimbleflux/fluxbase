@@ -584,6 +584,24 @@ func (s *KnowledgeBaseStorage) ListUserKnowledgeBases(ctx context.Context, userI
 	return kbs, nil
 }
 
+// GetChatbotOwner returns the chatbot's created_by value (empty when unset).
+func (s *KnowledgeBaseStorage) GetChatbotOwner(ctx context.Context, chatbotID string) (string, error) {
+	var owner *string
+	err := s.WithTenant(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT created_by FROM ai.chatbots WHERE id = $1`, chatbotID).Scan(&owner)
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", nil
+		}
+		return "", fmt.Errorf("failed to get chatbot owner: %w", err)
+	}
+	if owner == nil {
+		return "", nil
+	}
+	return *owner, nil
+}
+
 // CanUserAccessKB checks if user has access
 func (s *KnowledgeBaseStorage) CanUserAccessKB(ctx context.Context, kbID, userID string) bool {
 	var hasAccess bool
