@@ -281,8 +281,6 @@ func TestValidateRelayState_RelativeURL(t *testing.T) {
 		"/dashboard",
 		"/auth/callback",
 		"/settings/profile",
-		"dashboard",
-		"path/to/page",
 	}
 
 	for _, relayState := range tests {
@@ -295,13 +293,22 @@ func TestValidateRelayState_RelativeURL(t *testing.T) {
 	}
 }
 
+// Bare relative words resolve to a parsed host in Go's URL parser and are
+// ambiguous across browsers, so only slash-prefixed paths are same-origin.
+func TestValidateRelayState_BareRelativeWordsRequireHostAllowlist(t *testing.T) {
+	for _, relayState := range []string{"dashboard", "path/to/page"} {
+		_, err := ValidateRelayState(relayState, nil)
+		require.Error(t, err, relayState)
+	}
+}
+
 func TestValidateRelayState_ProtocolRelativeBlocked(t *testing.T) {
 	protocolRelative := "//evil.com/path"
 
 	result, err := ValidateRelayState(protocolRelative, []string{"example.com"})
 
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "protocol-relative")
+	assert.Contains(t, err.Error(), "not in allowed list")
 	assert.Empty(t, result)
 }
 

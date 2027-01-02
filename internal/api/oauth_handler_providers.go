@@ -549,6 +549,8 @@ func (h *OAuthHandler) Logout(c fiber.Ctx) error {
 			postLogoutRedirectURI := reqBody.RedirectURL
 			if postLogoutRedirectURI == "" {
 				postLogoutRedirectURI = fmt.Sprintf("%s/api/v1/auth/oauth/%s/logout/callback", h.baseURL, providerName)
+			} else if !h.isAllowedLogoutRedirect(ctx, providerName, middleware.GetTenantIDFromContext(c), postLogoutRedirectURI) {
+				return SendBadRequest(c, "redirect_url is not allowed. Use a relative path or one of the provider's configured redirect URLs.", "REDIRECT_URL_NOT_ALLOWED")
 			}
 
 			// Store logout state for callback validation
@@ -604,6 +606,20 @@ func (h *OAuthHandler) Logout(c fiber.Ctx) error {
 	return c.JSON(result)
 }
 
+// isAllowedLogoutRedirect reports whether a post-logout redirect target is a
+// relative path or exactly matches one of the provider's configured redirect
+// URLs (the same allowlist the authorize path enforces).
+func (h *OAuthHandler) isAllowedLogoutRedirect(ctx context.Context, providerName, tenantID, redirectURL string) bool {
+	if redirectURL == "" {
+		return true
+	}
+	providerCfg, err := h.getProviderConfig(ctx, providerName, tenantID)
+	if err != nil {
+		return false
+	}
+	return matchRedirectURL(providerCfg.RedirectURLs, redirectURL, h.baseURL)
+}
+
 // LogoutCallback handles the callback after OIDC logout
 // GET /api/v1/auth/oauth/:provider/logout/callback
 func (h *OAuthHandler) LogoutCallback(c fiber.Ctx) error {
@@ -631,9 +647,14 @@ func (h *OAuthHandler) LogoutCallback(c fiber.Ctx) error {
 		Str("user_id", logoutState.UserID).
 		Msg("OAuth logout callback successful")
 
-	// Redirect to the post-logout redirect URI if specified
+	// Redirect to the post-logout redirect URI if specified. Re-validate:
+	// this endpoint is public and the stored value must still be one of the
+	// provider's configured redirect URLs.
 	if logoutState.PostLogoutRedirectURI != "" && logoutState.PostLogoutRedirectURI != c.OriginalURL() {
-		return c.Redirect().To(logoutState.PostLogoutRedirectURI)
+		if h.isAllowedLogoutRedirect(ctx, providerName, middleware.GetTenantIDFromContext(c), logoutState.PostLogoutRedirectURI) {
+			return c.Redirect().To(logoutState.PostLogoutRedirectURI)
+		}
+		log.Warn().Str("provider", providerName).Msg("Post-logout redirect URL failed validation; ignoring")
 	}
 
 	return c.JSON(fiber.Map{
