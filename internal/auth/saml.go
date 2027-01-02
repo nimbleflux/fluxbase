@@ -781,20 +781,25 @@ func ValidateRelayState(relayState string, allowedHosts []string) (string, error
 		return "", nil
 	}
 
-	// Parse the URL
+	// Same-origin relative paths only: a single leading slash, no
+	// backslashes, no protocol-relative form. Browsers normalize "\\" to
+	// "/" and treat scheme-only forms like "https:evil.example" as absolute
+	// URLs, so an empty parsed host proves nothing about same-origin.
+	if strings.HasPrefix(relayState, "/") &&
+		!strings.HasPrefix(relayState, "//") &&
+		!strings.Contains(relayState, "\\") {
+		return relayState, nil
+	}
+
 	u, err := url.Parse(relayState)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrSAMLInvalidRelayState, err)
 	}
 
-	// Block protocol-relative URLs (//evil.com/path)
-	if strings.HasPrefix(relayState, "//") {
-		return "", fmt.Errorf("%w: protocol-relative URLs not allowed", ErrSAMLInvalidRelayState)
-	}
-
-	// Allow relative URLs (same-origin) - they have no host
+	// Absolute forms with no parseable host (e.g. "https:evil.example",
+	// "/\\evil.example") bypass host matching in browsers; reject them.
 	if u.Host == "" {
-		return relayState, nil
+		return "", fmt.Errorf("%w: redirect target has no host and is not a site-relative path", ErrSAMLInvalidRelayState)
 	}
 
 	// If no allowed hosts configured, reject all absolute URLs
