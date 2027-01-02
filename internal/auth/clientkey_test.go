@@ -392,7 +392,7 @@ func TestValidateClientKey(t *testing.T) {
 		revokable, err := service.GenerateClientKey(ctx, "test-revokable-key", nil, nil, defaultScopes, 0, nil)
 		require.NoError(t, err)
 
-		err = service.RevokeClientKey(ctx, revokable.ID)
+		err = service.RevokeClientKey(ctx, revokable.ID, nil)
 		require.NoError(t, err)
 
 		clientKey, err := service.ValidateClientKey(ctx, revokable.PlaintextKey)
@@ -538,7 +538,7 @@ func TestRevokeClientKey(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, created.RevokedAt)
 
-		err = service.RevokeClientKey(ctx, created.ID)
+		err = service.RevokeClientKey(ctx, created.ID, nil)
 		require.NoError(t, err)
 
 		// Verify revoked_at is set
@@ -555,7 +555,7 @@ func TestRevokeClientKey(t *testing.T) {
 
 	t.Run("Revoke non-existent client key", func(t *testing.T) {
 		nonExistentID := uuid.New()
-		err := service.RevokeClientKey(ctx, nonExistentID)
+		err := service.RevokeClientKey(ctx, nonExistentID, nil)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "not found")
 	})
@@ -583,7 +583,7 @@ func TestDeleteClientKey(t *testing.T) {
 		created, err := service.GenerateClientKey(ctx, "test-delete", nil, nil, defaultScopes, 0, nil)
 		require.NoError(t, err)
 
-		err = service.DeleteClientKey(ctx, created.ID)
+		err = service.DeleteClientKey(ctx, created.ID, nil)
 		require.NoError(t, err)
 
 		// Verify key is deleted
@@ -594,7 +594,7 @@ func TestDeleteClientKey(t *testing.T) {
 
 	t.Run("Delete non-existent client key", func(t *testing.T) {
 		nonExistentID := uuid.New()
-		err := service.DeleteClientKey(ctx, nonExistentID)
+		err := service.DeleteClientKey(ctx, nonExistentID, nil)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "not found")
 	})
@@ -623,7 +623,7 @@ func TestUpdateClientKey(t *testing.T) {
 
 	t.Run("Update client key name", func(t *testing.T) {
 		newName := "test-updated-name"
-		err := service.UpdateClientKey(ctx, created.ID, &newName, nil, nil, nil)
+		err := service.UpdateClientKey(ctx, created.ID, nil, &newName, nil, nil, nil)
 		require.NoError(t, err)
 
 		// Verify update
@@ -640,7 +640,7 @@ func TestUpdateClientKey(t *testing.T) {
 
 	t.Run("Update client key scopes", func(t *testing.T) {
 		newScopes := []string{"tables:read", "storage:read"}
-		err := service.UpdateClientKey(ctx, created.ID, nil, nil, newScopes, nil)
+		err := service.UpdateClientKey(ctx, created.ID, nil, nil, nil, newScopes, nil)
 		require.NoError(t, err)
 
 		// Verify update
@@ -657,7 +657,7 @@ func TestUpdateClientKey(t *testing.T) {
 
 	t.Run("Update client key rate limit", func(t *testing.T) {
 		newRateLimit := 500
-		err := service.UpdateClientKey(ctx, created.ID, nil, nil, nil, &newRateLimit)
+		err := service.UpdateClientKey(ctx, created.ID, nil, nil, nil, nil, &newRateLimit)
 		require.NoError(t, err)
 
 		// Verify update
@@ -675,7 +675,7 @@ func TestUpdateClientKey(t *testing.T) {
 	t.Run("Update non-existent client key", func(t *testing.T) {
 		nonExistentID := uuid.New()
 		newName := "should-fail"
-		err := service.UpdateClientKey(ctx, nonExistentID, &newName, nil, nil, nil)
+		err := service.UpdateClientKey(ctx, nonExistentID, nil, &newName, nil, nil, nil)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "not found")
 	})
@@ -691,4 +691,56 @@ func TestClientKeyServiceNewClientKeyService(t *testing.T) {
 	service := NewClientKeyService(database.NewConnectionWithPool(db), nil)
 	assert.NotNil(t, service)
 	assert.NotNil(t, service.db)
+}
+
+// Client key mutations are user-scoped: a regular user must not be able to
+// update, revoke or delete another user's key by id. Instance-level callers
+// (nil owner) keep full access.
+func TestClientKeyMutations_OwnershipScope(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping integration test")
+	}
+
+	db := getSharedTestDB(t)
+	service := NewClientKeyService(database.NewConnectionWithPool(db), nil)
+	ctx := context.Background()
+
+	insertOwnedUser := func(label string) uuid.UUID {
+		var id uuid.UUID
+		err := db.QueryRow(ctx, `
+			INSERT INTO auth.users (email, password_hash, email_verified)
+			VALUES ($1, 'x', TRUE) RETURNING id
+		`, "own-"+label+"-"+uuid.NewString()+"@example.com").Scan(&id)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_, _ = db.Exec(ctx, "DELETE FROM auth.users WHERE id = $1", id)
+		})
+		return id
+	}
+	ownerA := insertOwnedUser("a")
+	ownerB := insertOwnedUser("b")
+	scopes := []string{"tables:read"}
+
+	keyA, err := service.GenerateClientKey(ctx, "test-own-a", nil, &ownerA, scopes, 0, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = db.Exec(ctx, "DELETE FROM auth.client_keys WHERE name = 'test-own-a'")
+	})
+
+	// Owner B cannot mutate owner A's key.
+	require.Error(t, service.RevokeClientKey(ctx, keyA.ID, &ownerB), "foreign revoke must fail")
+	require.Error(t, service.DeleteClientKey(ctx, keyA.ID, &ownerB), "foreign delete must fail")
+	name := "x"
+	require.Error(t, service.UpdateClientKey(ctx, keyA.ID, &ownerB, &name, nil, nil, nil), "foreign update must fail")
+
+	// The key is untouched.
+	intact, err := service.ValidateClientKey(ctx, keyA.PlaintextKey)
+	require.NoError(t, err)
+	require.Nil(t, intact.RevokedAt)
+
+	// The owner can still mutate their own key.
+	require.NoError(t, service.RevokeClientKey(ctx, keyA.ID, &ownerA))
+
+	// Instance-level callers (nil owner) keep full access.
+	require.NoError(t, service.DeleteClientKey(ctx, keyA.ID, nil))
 }

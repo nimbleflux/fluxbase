@@ -259,9 +259,16 @@ func (s *ClientKeyService) ListClientKeys(ctx context.Context, userID *uuid.UUID
 }
 
 // RevokeClientKey revokes a client key
-func (s *ClientKeyService) RevokeClientKey(ctx context.Context, id uuid.UUID) error {
+// RevokeClientKey revokes a client key. A non-nil ownerID restricts the
+// mutation to keys owned by that user.
+func (s *ClientKeyService) RevokeClientKey(ctx context.Context, id uuid.UUID, ownerID *uuid.UUID) error {
 	query := "UPDATE auth.client_keys SET revoked_at = NOW() WHERE id = $1"
-	result, err := s.db.Exec(ctx, query, id)
+	args := []interface{}{id}
+	if ownerID != nil {
+		query += " AND user_id = $2"
+		args = append(args, *ownerID)
+	}
+	result, err := s.db.Exec(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("failed to revoke client key: %w", err)
 	}
@@ -274,9 +281,16 @@ func (s *ClientKeyService) RevokeClientKey(ctx context.Context, id uuid.UUID) er
 }
 
 // DeleteClientKey permanently deletes a client key
-func (s *ClientKeyService) DeleteClientKey(ctx context.Context, id uuid.UUID) error {
+// DeleteClientKey deletes a client key. A non-nil ownerID restricts the
+// mutation to keys owned by that user.
+func (s *ClientKeyService) DeleteClientKey(ctx context.Context, id uuid.UUID, ownerID *uuid.UUID) error {
 	query := "DELETE FROM auth.client_keys WHERE id = $1"
-	result, err := s.db.Exec(ctx, query, id)
+	args := []interface{}{id}
+	if ownerID != nil {
+		query += " AND user_id = $2"
+		args = append(args, *ownerID)
+	}
+	result, err := s.db.Exec(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("failed to delete client key: %w", err)
 	}
@@ -289,7 +303,9 @@ func (s *ClientKeyService) DeleteClientKey(ctx context.Context, id uuid.UUID) er
 }
 
 // UpdateClientKey updates a client key's metadata
-func (s *ClientKeyService) UpdateClientKey(ctx context.Context, id uuid.UUID, name *string, description *string, scopes []string, rateLimitPerMinute *int) error {
+// UpdateClientKey updates a client key. A non-nil ownerID restricts the
+// mutation to keys owned by that user.
+func (s *ClientKeyService) UpdateClientKey(ctx context.Context, id uuid.UUID, ownerID *uuid.UUID, name *string, description *string, scopes []string, rateLimitPerMinute *int) error {
 	// Validate scopes if provided
 	if len(scopes) > 0 {
 		if err := ValidateScopes(scopes); err != nil {
@@ -306,7 +322,12 @@ func (s *ClientKeyService) UpdateClientKey(ctx context.Context, id uuid.UUID, na
 		WHERE id = $1
 	`
 
-	result, err := s.db.Exec(ctx, query, id, name, description, scopes, rateLimitPerMinute)
+	args := []interface{}{id, name, description, scopes, rateLimitPerMinute}
+	if ownerID != nil {
+		query += " AND user_id = $6"
+		args = append(args, *ownerID)
+	}
+	result, err := s.db.Exec(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("failed to update client key: %w", err)
 	}

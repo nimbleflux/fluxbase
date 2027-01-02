@@ -43,6 +43,22 @@ func (h *ClientKeyHandler) requireService(c fiber.Ctx) error {
 	return nil
 }
 
+// ownerFilter returns the caller's user id for ownership-scoped mutations,
+// or nil for instance-level callers (same privilege model as ListClientKeys).
+// Non-admin callers without a user identity are refused.
+func (h *ClientKeyHandler) ownerFilter(c fiber.Ctx) (*uuid.UUID, error) {
+	role, _ := c.Locals("user_role").(string)
+	switch role {
+	case "admin", "instance_admin", "service_role", "tenant_service":
+		return nil, nil
+	}
+	userID, err := uuid.Parse(middleware.GetUserID(c))
+	if err != nil {
+		return nil, fiber.NewError(fiber.StatusForbidden, "Client keys are user-scoped; a user identity is required")
+	}
+	return &userID, nil
+}
+
 func (h *ClientKeyHandler) CreateClientKey(c fiber.Ctx) error {
 	var req CreateClientKeyRequest
 	if err := ParseBody(c, &req); err != nil {
@@ -57,7 +73,25 @@ func (h *ClientKeyHandler) CreateClientKey(c fiber.Ctx) error {
 		return err
 	}
 
+	// App users get keys bound to their auth.users identity; dashboard
+	// platform admins keep the legacy unbound mint (their id references
+	// platform.users, which client_keys.user_id cannot reference); other
+	// identity-less principals are refused.
 	var userIDPtr *uuid.UUID
+	if c.Locals("session_id") != nil {
+		userID, err := uuid.Parse(middleware.GetUserID(c))
+		if err != nil {
+			return SendInvalidID(c, "user ID")
+		}
+		userIDPtr = &userID
+	} else {
+		role, _ := c.Locals("user_role").(string)
+		switch role {
+		case "admin", "instance_admin", "tenant_admin", "dashboard_user":
+		default:
+			return SendForbidden(c, "Client keys require a user identity", ErrCodeAccessDenied)
+		}
+	}
 
 	clientKey, err := h.clientKeyService.GenerateClientKey(
 		c.RequestCtx(),
@@ -165,7 +199,12 @@ func (h *ClientKeyHandler) UpdateClientKey(c fiber.Ctx) error {
 		return err
 	}
 
-	err = h.clientKeyService.UpdateClientKey(c.RequestCtx(), id, req.Name, req.Description, req.Scopes, req.RateLimitPerMinute)
+	owner, ferr := h.ownerFilter(c)
+	if ferr != nil {
+		return ferr
+	}
+
+	err = h.clientKeyService.UpdateClientKey(c.RequestCtx(), id, owner, req.Name, req.Description, req.Scopes, req.RateLimitPerMinute)
 	if err != nil {
 		return SendInternalError(c, "Failed to update client key")
 	}
@@ -184,7 +223,12 @@ func (h *ClientKeyHandler) RevokeClientKey(c fiber.Ctx) error {
 		return err
 	}
 
-	err = h.clientKeyService.RevokeClientKey(c.RequestCtx(), id)
+	owner, ferr := h.ownerFilter(c)
+	if ferr != nil {
+		return ferr
+	}
+
+	err = h.clientKeyService.RevokeClientKey(c.RequestCtx(), id, owner)
 	if err != nil {
 		return SendInternalError(c, "Failed to revoke client key")
 	}
@@ -203,7 +247,12 @@ func (h *ClientKeyHandler) DeleteClientKey(c fiber.Ctx) error {
 		return err
 	}
 
-	err = h.clientKeyService.DeleteClientKey(c.RequestCtx(), id)
+	owner, ferr := h.ownerFilter(c)
+	if ferr != nil {
+		return ferr
+	}
+
+	err = h.clientKeyService.DeleteClientKey(c.RequestCtx(), id, owner)
 	if err != nil {
 		return SendInternalError(c, "Failed to delete client key")
 	}
