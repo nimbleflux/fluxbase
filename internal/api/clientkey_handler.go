@@ -73,17 +73,25 @@ func (h *ClientKeyHandler) CreateClientKey(c fiber.Ctx) error {
 		return err
 	}
 
-	// Client keys are per-user credentials: always bound to the caller, and
-	// principals without a user identity cannot mint one.
-	callerID := middleware.GetUserID(c)
-	if callerID == "" {
-		return SendForbidden(c, "Client keys require a user identity", ErrCodeAccessDenied)
+	// App users get keys bound to their auth.users identity; dashboard
+	// platform admins keep the legacy unbound mint (their id references
+	// platform.users, which client_keys.user_id cannot reference); other
+	// identity-less principals are refused.
+	var userIDPtr *uuid.UUID
+	if c.Locals("session_id") != nil {
+		userID, err := uuid.Parse(middleware.GetUserID(c))
+		if err != nil {
+			return SendInvalidID(c, "user ID")
+		}
+		userIDPtr = &userID
+	} else {
+		role, _ := c.Locals("user_role").(string)
+		switch role {
+		case "admin", "instance_admin", "tenant_admin", "dashboard_user":
+		default:
+			return SendForbidden(c, "Client keys require a user identity", ErrCodeAccessDenied)
+		}
 	}
-	userID, err := uuid.Parse(callerID)
-	if err != nil {
-		return SendInvalidID(c, "user ID")
-	}
-	userIDPtr := &userID
 
 	clientKey, err := h.clientKeyService.GenerateClientKey(
 		c.RequestCtx(),
